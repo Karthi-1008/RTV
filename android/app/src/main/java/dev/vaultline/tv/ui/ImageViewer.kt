@@ -1,6 +1,7 @@
 package dev.vaultline.tv.ui
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -56,7 +57,12 @@ import java.nio.ByteOrder
 private const val VIEWER_MAX_DIM = 1280
 
 @Composable
-fun ImageViewer(images: List<FileRow>, startIndex: Int, onClose: () -> Unit) {
+fun ImageViewer(
+    images: List<FileRow>,
+    startIndex: Int,
+    onClose: () -> Unit,
+    token: String = "",
+) {
     var index by remember { mutableIntStateOf(startIndex.coerceIn(0, images.lastIndex.coerceAtLeast(0))) }
     var bitmap by remember { mutableStateOf<Bitmap?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -79,6 +85,13 @@ fun ImageViewer(images: List<FileRow>, startIndex: Int, onClose: () -> Unit) {
         val started = android.os.SystemClock.elapsedRealtime()
         val result = withContext(Dispatchers.IO) {
             runCatching { decodePacked(target.path, VIEWER_MAX_DIM) }
+                .recoverCatching { nativeFailure ->
+                    // HEIC/HEIF (and AVIF on newer platforms) are not in the Rust
+                    // decoder set, but the OS has had a hardware HEIF decoder
+                    // since Android 9. Use it rather than refusing the file.
+                    decodeOnPlatform(target.path, VIEWER_MAX_DIM)
+                        ?: throw nativeFailure
+                }
         }
         val elapsed = android.os.SystemClock.elapsedRealtime() - started
         result
@@ -86,12 +99,15 @@ fun ImageViewer(images: List<FileRow>, startIndex: Int, onClose: () -> Unit) {
                 bitmap = it
                 android.util.Log.i(
                     "Vaultline",
-                    "image path=${target.path} decoded=${it.width}x${it.height} ms=$elapsed",
+                    "image token=$token path=${target.path} decoded=${it.width}x${it.height} ms=$elapsed",
                 )
             }
             .onFailure {
                 error = it.message ?: "This image could not be decoded."
-                android.util.Log.w("Vaultline", "image failed path=${target.path} ms=$elapsed why=${it.message}")
+                android.util.Log.w(
+                    "Vaultline",
+                    "image failed token=$token path=${target.path} ms=$elapsed why=${it.message}",
+                )
             }
         loading = false
     }
@@ -268,6 +284,30 @@ private fun FactRow(label: String, value: String) {
  * The Rust decoder returns [u32 LE width][u32 LE height][RGBA]. A zero width
  * means the rest of the buffer is a human-readable error message.
  */
+/**
+ * Platform decoder fallback, used only for formats the Rust core does not
+ * implement (HEIC/HEIF, and AVIF where the OS supports it). Samples down while
+ * decoding so a 12 MP HEIC does not allocate a full-size bitmap on a 1 GB TV.
+ */
+private fun decodeOnPlatform(path: String, maxDim: Int): Bitmap? {
+    val extension = path.substringAfterLast('.', "").lowercase()
+    if (extension !in setOf("heic", "heif", "avif")) return null
+
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(path, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+    var sample = 1
+    while (bounds.outWidth / (sample * 2) >= maxDim && bounds.outHeight / (sample * 2) >= maxDim) {
+        sample *= 2
+    }
+    val options = BitmapFactory.Options().apply {
+        inSampleSize = sample
+        inPreferredConfig = Bitmap.Config.ARGB_8888
+    }
+    return runCatching { BitmapFactory.decodeFile(path, options) }.getOrNull()
+}
+
 private fun decodePacked(path: String, maxDim: Int): Bitmap {
     val bytes = NativeBridge.decodeImage(path, maxDim)
         ?: throw IllegalStateException("The native decoder did not answer.")

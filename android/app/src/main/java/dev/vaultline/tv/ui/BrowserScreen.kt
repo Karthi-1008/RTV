@@ -68,7 +68,13 @@ private data class LoadError(val code: String, val message: String)
 private data class BrowserAction(val label: String, val value: String, val run: () -> Unit)
 
 @Composable
-fun BrowserScreen(repo: StorageRepository, initialPath: String?, onExit: () -> Unit) {
+fun BrowserScreen(
+    repo: StorageRepository,
+    initialPath: String?,
+    initialPlay: String? = null,
+    sessionToken: String = "",
+    onExit: () -> Unit,
+) {
     var volumes by remember { mutableStateOf<List<VolumeInfo>>(emptyList()) }
     var volumeIndex by remember { mutableIntStateOf(0) }
     var path by remember { mutableStateOf("") }
@@ -88,6 +94,8 @@ fun BrowserScreen(repo: StorageRepository, initialPath: String?, onExit: () -> U
     var photoSet by remember { mutableStateOf<List<FileRow>?>(null) }
     var photoStart by remember { mutableIntStateOf(0) }
     var playingFile by remember { mutableStateOf<FileRow?>(null) }
+    var textFile by remember { mutableStateOf<FileRow?>(null) }
+    var pendingPlay by remember { mutableStateOf(initialPlay) }
     var confirmExit by remember { mutableStateOf(false) }
     var exitChoice by remember { mutableIntStateOf(0) }
     var nativeMs by remember { mutableIntStateOf(0) }
@@ -207,7 +215,24 @@ fun BrowserScreen(repo: StorageRepository, initialPath: String?, onExit: () -> U
                 photoSet = gallery
             }
             "video", "audio" -> playingFile = row
+            "document" -> if (runCatching { NativeBridge.isTextName(row.name) }.getOrDefault(false)) {
+                textFile = row
+            } else {
+                detailsFor = row
+            }
             else -> detailsFor = row
+        }
+    }
+
+    // QA/deep-link hook: `am start --es play <file>` opens one file directly,
+    // which is what the media-matrix runs use instead of blind key presses.
+    LaunchedEffect(rows, pendingPlay) {
+        val target = pendingPlay ?: return@LaunchedEffect
+        val index = rows.indexOfFirst { it.path == target }
+        if (index >= 0) {
+            selected = index
+            open(index)
+            pendingPlay = null
         }
     }
 
@@ -235,6 +260,7 @@ fun BrowserScreen(repo: StorageRepository, initialPath: String?, onExit: () -> U
 
     BackHandler {
         when {
+            textFile != null -> textFile = null
             detailsFor != null -> detailsFor = null
             showActions -> showActions = false
             confirmExit -> confirmExit = false
@@ -484,12 +510,17 @@ fun BrowserScreen(repo: StorageRepository, initialPath: String?, onExit: () -> U
             ImageViewer(
                 images = gallery,
                 startIndex = photoStart,
+                token = sessionToken,
                 onClose = { photoSet = null },
             )
         }
 
         playingFile?.let { file ->
-            VideoPlayer(file = file, onClose = { playingFile = null })
+            VideoPlayer(file = file, onClose = { playingFile = null }, token = sessionToken)
+        }
+
+        textFile?.let { file ->
+            TextViewer(file = file, onClose = { textFile = null })
         }
     }
 }

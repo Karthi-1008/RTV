@@ -25,4 +25,10 @@ object NativeBridge {
 
     /** Packed [w][h][RGBA] on success; [0][0][message] on failure. */
     external fun decodeImage(path: String, maxDim: Int): ByteArray?
+
+    /** True when this filename opens in the text viewer; list lives in Rust. */
+    external fun isTextName(name: String): Boolean
+
+    /** JSON text preview, or a JSON error object (binary / not_text / io). */
+    external fun readText(path: String, maxBytes: Int): String?
 }

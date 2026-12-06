@@ -15,6 +15,13 @@ image = { version = "0.25", default-features = false, features = [
     "webp",
     "bmp",
     "tiff",
+    "ico",
+    "pnm",
+    "tga",
+    "dds",
+    "hdr",
+    "exr",
+    "qoi",
 ] }
 # JPEG gets its own decoder because it can scale during decode (DCT scaling).
 # That is what lets a 20 MP camera JPEG open on a 1 GB TV without a 80 MB buffer.

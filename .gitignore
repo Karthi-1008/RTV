@@ -17,10 +17,13 @@ android/app/src/main/jniLibs/
 *.keystore
 android/app/vaultline-dev.jks
 
-# Generated test media (reproducible with the ffmpeg lines in docs/)
+# Generated test media (reproducible with tools/make_images.py and the ffmpeg
+# lines in docs/MEDIA_MATRIX.md)
 recon/photo20mp.jpg
 recon/tenbit_h264.mkv
 recon/shots/*.jpg
+recon/media/
+recon/text/
 
 # Editor / OS
 .idea/

@@ -43,6 +43,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import dev.vaultline.tv.data.FileRow
@@ -56,7 +57,7 @@ import java.util.Locale
  * probing (later phase) and the data source, not the decode loop.
  */
 @Composable
-fun VideoPlayer(file: FileRow, onClose: () -> Unit) {
+fun VideoPlayer(file: FileRow, onClose: () -> Unit, token: String = "") {
     val context = LocalContext.current
     var chromeVisible by remember { mutableStateOf(true) }
     var showInfo by remember { mutableStateOf(false) }
@@ -68,13 +69,26 @@ fun VideoPlayer(file: FileRow, onClose: () -> Unit) {
     var ended by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
     val prefs = remember { context.getSharedPreferences("vaultline-playback", Context.MODE_PRIVATE) }
-    val player = remember { ExoPlayer.Builder(context).build() }
+    // Decoder fallback lets Media3 move from a hardware decoder to another
+    // (including a software one) when the first one rejects the stream. Without
+    // it, a format the first decoder dislikes fails even if the device can play
+    // it through a second decoder.
+    val player = remember {
+        val renderers = DefaultRenderersFactory(context).setEnableDecoderFallback(true)
+        ExoPlayer.Builder(context, renderers).build()
+    }
 
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
-                errorText = explainPlayback(error)
+                errorText = explainPlayback(error, file.name)
                 errorDetail = error.message
+                // One machine-readable line per failure: the media-matrix runs
+                // classify results from logcat instead of screenshots.
+                android.util.Log.w(
+                    "Vaultline",
+                    "play error token=$token ${file.name} code=${error.errorCode} name=${error.errorCodeName} why=${error.message}",
+                )
             }
 
             override fun onIsPlayingChanged(playing: Boolean) {
@@ -85,6 +99,18 @@ fun VideoPlayer(file: FileRow, onClose: () -> Unit) {
                 ended = state == Player.STATE_ENDED
                 if (state == Player.STATE_READY) {
                     duration = player.duration.coerceAtLeast(0L)
+                    val video = player.currentTracks.groups
+                        .firstOrNull { it.type == C.TRACK_TYPE_VIDEO }
+                        ?.let { group -> (0 until group.length).map { group.getTrackFormat(it) }.firstOrNull() }
+                    val audio = player.currentTracks.groups
+                        .firstOrNull { it.type == C.TRACK_TYPE_AUDIO }
+                        ?.let { group -> (0 until group.length).map { group.getTrackFormat(it) }.firstOrNull() }
+                    android.util.Log.i(
+                        "Vaultline",
+                        "play ready token=$token ${file.name} video=${video?.codecs} ${video?.width}x${video?.height} " +
+                            "fps=${video?.frameRate} bitrate=${video?.bitrate} transfer=${video?.colorInfo?.colorTransfer} " +
+                            "audio=${audio?.codecs} audioBitrate=${audio?.bitrate}",
+                    )
                 }
             }
         }
@@ -342,8 +368,9 @@ private fun buildMediaItem(file: FileRow): MediaItem {
  * Media3's message is accurate but unreadable on a TV. This keeps the precise
  * cause (it stays in the detail line) and says what the user can do about it.
  */
-private fun explainPlayback(error: PlaybackException): String {
+private fun explainPlayback(error: PlaybackException, fileName: String): String {
     val raw = error.message.orEmpty()
+    val extension = fileName.substringAfterLast('.', "").lowercase()
     val codec = Regex("video/([A-Za-z0-9._-]+)").find(raw)?.groupValues?.getOrNull(1)
     val tenBit = raw.contains("10bit", ignoreCase = true)
     // avc1.PPCCLL: PP is profile_idc. 110 (0x6E) is High 10, 122 High 4:2:2,
@@ -353,6 +380,13 @@ private fun explainPlayback(error: PlaybackException): String {
     val hevcMain10 = Regex("hvc1\\.2\\.").containsMatchIn(raw)
 
     return when {
+        // Measured on this TV: AVI (MPEG-4 ASP), MPEG-TS, MKV, MP4 and WebM all
+        // open. WMV/ASF and RealMedia have no extractor at all, so for those the
+        // container is the problem and remuxing is the fix.
+        extension in setOf("wmv", "asf", "rmvb", "rm") ->
+            "The Android player has no ${extension.uppercase()} reader. Remux to MP4 or MKV without re-encoding."
+        raw.contains("UnrecognizedInputFormat", ignoreCase = true) ->
+            "This container is not recognised by the Android player. MP4, MKV, WebM and TS are supported."
         avcProfile == 110 ->
             "This is 10-bit H.264 (High 10). The TV's H.264 decoder is 8-bit only, so this file cannot play as-is. Re-encode to 8-bit H.264 or HEVC."
         avcProfile != null && avcProfile >= 122 ->

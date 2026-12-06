@@ -295,6 +295,8 @@ fn exif_orientation(tiff: &[u8]) -> u32 {
 fn clean(message: String) -> String {
     if message.contains("Not enough bytes") {
         "The file is empty or truncated.".to_string()
+    } else if message.contains("does not support the color type") {
+        "This image uses a pixel layout the decoder does not support yet.".to_string()
     } else {
         message
     }

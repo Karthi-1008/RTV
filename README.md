@@ -11,12 +11,18 @@ Kotlin shell. Built and verified against a TCL C06 (MStar MT5867, Android 11,
 - Custom TV focus ring, MENU actions (sort, order, layout, rescan, switch storage).
 - Real metadata (size, date, filesystem type, free space, read-only state).
 - Image viewer: Rust decode. JPEG of any resolution is decoded at a reduced DCT
-  scale (a 20 MP photo opens in ~0.9 s instead of being refused); PNG, GIF, WebP,
-  BMP and TIFF up to 24 MP; EXIF orientation; D-pad zoom, pan, next/previous.
+  scale (a 20 MP photo opens in ~0.9 s, a 96 MP one in ~2.5 s, instead of being
+  refused), including progressive and CMYK; PNG, GIF, WebP, BMP, TIFF, ICO, TGA
+  and PNM up to 24 MP; HEIC through the platform decoder; EXIF orientation;
+  D-pad zoom, pan, next/previous.
+- Text preview for `.txt`, `.md`, `.json`, `.log`, `.csv`, `.srt`, source code and
+  similar: UTF-8/UTF-16 detection, paging, binary files refused with a reason.
 - Video and audio playback through Media3 with the TV's hardware decoder, resume
   position, 10-second seek, sidecar `.srt/.ass/.vtt` subtitles, and a specific
-  message when the TV lacks the decoder (e.g. 10-bit H.264). What plays on this
-  hardware is measured in `docs/MEDIA_MATRIX.md`.
+  message when the TV lacks the decoder (e.g. 10-bit H.264). Measured on this
+  hardware: H.264 8-bit 1–40 Mbps at 1080p60, HEVC Main10, AV1, VP9, MPEG-2/TS
+  and MPEG-4 AVI all play; 10-bit/4:2:2 H.264 and 4K do not. Full table in
+  `docs/MEDIA_MATRIX.md`.
 - All-files-access onboarding, including the adb fallback for TVs whose Settings
   app has no such screen.
 

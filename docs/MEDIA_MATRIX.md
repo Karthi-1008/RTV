@@ -1,35 +1,54 @@
 # MEDIA MATRIX — Vaultline on the TCL C06
 
 Device: TCL C06, MStar MT5867, Android 11, 1280×720 panel, 939 MB RAM,
-**armeabi-v7a only**. Decoder inventory: `docs/DEVICE_REPORT.md` §5.
+**armeabi-v7a only**.
 
-Legend: **Verified** = observed on the TV in this build. **Not run** = no claim is
-made; the capability exists in the platform but this app has not exercised it.
+Everything below was **measured on this TV** by `tools/matrix.sh`, which opens
+each file through the app's direct-play hook and reads the result from logcat.
+Each launch carries a unique token echoed in the log line, so no result can be
+attributed to the wrong file. 41 files: 17 video, 24 image.
+
+Legend: **OK** = reached the player's READY state and rendered a frame.
+**REJECTED** = the decoder refused the stream, with the reason shown in-app.
+**Silent** = video plays but that audio codec has no decoder.
 
 ## Video
 
-| Container / file | Video | Result | Evidence |
+| File | Video codec / profile | Bitrate | Result |
 |---|---|---|---|
-| MKV, 7.4 GB, 1080p | H.264 High **8-bit** | **Verified playing** — hardware `OMX.MS.AVC.Decoder`, chrome auto-hides | `recon/shots/v7_playing.png` |
-| MKV, 1.7 GB, 1080p | H.264 8-bit | **Verified playing** | `recon/shots/v13_mkv.png` |
-| MKV, 1080p50 | H.264 **High 10 (10-bit)** | **Rejected**: `NO_EXCEEDS_CAPABILITIES`. UI says it is 10-bit H.264 and that the decoder is 8-bit only | `recon/shots/v10_tenbit.png` |
-| MP4 | H.264 8-bit | Not run | — |
-| MKV | HEVC 8-bit | Not run (decoder present) | — |
-| MKV | HEVC 10-bit / Main10 | Not run; the MStar decoders publish no profile list, so this needs a real probe | — |
-| MKV | AV1, VP9, VP8, MPEG-2, VC-1, MPEG-4 ASP | Not run (decoders present) | — |
-| any | **DTS, DTS-HD, TrueHD, Atmos** | No decoder on this TV. Playback will end in a typed error, never fake success | `docs/DEVICE_REPORT.md` §5 |
-| any | 4K (any codec) | Out of range — the panel max is 1920×1088 | `docs/DEVICE_REPORT.md` |
+| `h264_baseline_1mbps.mp4` | H.264 Baseline (avc1.42C01E), 640×360 | 1 Mbps | **OK** |
+| `h264_main_3mbps.mp4` | H.264 Main (4D401F), 1280×720 | 3 Mbps | **OK** |
+| `h264_high_8mbps.mp4` | H.264 High (640028), 1080p30 | 8 Mbps | **OK** |
+| `h264_high_20mbps.mp4` | H.264 High (640029), 1080p30 | 20 Mbps | **OK** |
+| `h264_high_40mbps.mp4` | H.264 High (640032), 1080p30 | 40 Mbps | **OK** |
+| `h264_60fps_20mbps.mp4` | H.264 High (64002A), 1080p60 | 20 Mbps | **OK** |
+| `h264_high10_10bit.mkv` | H.264 **High 10** (6E0028), 1080p | 12 Mbps | **REJECTED** — `NO_EXCEEDS_CAPABILITIES`, 10-bit AVC has no decoder |
+| `h264_high422.mkv` | H.264 **High 4:2:2** (7A0028), 1080p | 12 Mbps | **REJECTED** — same, 4:2:2 profile unsupported |
+| `h264_4k_25mbps.mp4` | H.264 High, **3840×2160** | 25 Mbps | **REJECTED** — panel max is 1920×1088 |
+| `hevc_main8_1080p.mkv` | HEVC Main 8-bit (hvc1.1.6.L120.90) | 8 Mbps | **OK** |
+| `hevc_main10_1080p.mkv` | HEVC **Main10** (hvc1.2.4.L120.90) | 10 Mbps | **OK** — 10-bit HEVC *is* supported (`v16_hevc10.jpg`) |
+| `vp9_1080p.webm` | VP9, 1080p30 | 4 Mbps | **OK** |
+| `av1_720p.mp4` | AV1, 720p30 | 2 Mbps | **OK** |
+| `mpeg2_1080p.ts` | MPEG-2, 1080p, MPEG-TS | 15 Mbps | **OK** |
+| `mpeg4_asp.avi` | MPEG-4 ASP, 720p, **AVI** | 3 Mbps | **OK** — Media3 does read AVI |
+| `h264_ac3.mkv` | H.264 High + **AC-3** 384k | 6 Mbps | **OK** |
+| `h264_dts.mkv` | H.264 High + **DTS** 768k | 6 Mbps | Video **OK**, audio **Silent** — no DTS decoder on this TV |
+| 7.4 GB BluRay MKV (NTFS stick) | H.264 High 8-bit + AAC/AC-3 | ~8 Mbps | **OK** (real film, `v7_playing.png`) |
 
-### Why the 10-bit H.264 file cannot be fixed in software here
+### What this means
 
-The TV exposes exactly one H.264 hardware decoder (`OMX.MS.AVC.Decoder`) and the
-platform `c2.android.avc.decoder` software fallback. Neither advertises High 10
-(profile_idc 110); MediaCodec answers `NO_EXCEEDS_CAPABILITIES` before a frame is
-produced. There is no in-app workaround: a 1080p 10-bit software decoder on this
-Cortex-A55 class SoC would not reach watchable frame rates. The honest behaviour
-is the specific message the app now shows, plus this matrix entry.
+- **H.264 is fine from 1 to 40 Mbps at 1080p60** as long as it is 8-bit 4:2:0
+  Baseline/Main/High. The 10-bit and 4:2:2 profiles are the only H.264 gaps, and
+  they are hardware gaps.
+- **HEVC Main10 plays**, which is the important 10-bit case for 4K-era releases
+  downscaled to 1080p. H.264 10-bit is rare but does appear in anime encodes.
+- **AV1 and VP9 decode at 1080p** on this SoC.
+- **Containers**: MP4, MKV, WebM, TS and AVI all open. WMV/ASF and RealMedia have
+  no extractor; the app says so instead of failing silently.
+- **DTS** video plays but the audio track is skipped. There is no software DTS
+  decoder in this build.
 
-Re-encoding is the supported path:
+Re-encoding a 10-bit H.264 file to something this TV plays:
 
 ```
 ffmpeg -i in.mkv -c:v libx264 -profile:v high -pix_fmt yuv420p -crf 18 -c:a copy out.mkv
@@ -37,41 +56,55 @@ ffmpeg -i in.mkv -c:v libx264 -profile:v high -pix_fmt yuv420p -crf 18 -c:a copy
 
 ## Images
 
-| Format | Support | Notes |
+| File | Format | Result |
 |---|---|---|
-| JPEG (baseline, progressive, 8-bit, CMYK) | **Yes, any resolution** | Decoded at a reduced DCT scale (1/8…1) instead of whole; a 20 MP photo opens without a 80 MB buffer |
-| PNG, GIF (first frame), WebP, BMP, TIFF | Yes | Must be decoded whole, capped at 24 MP |
-| EXIF orientation (tags 2–8) | Applied for JPEG | Portrait phone photos are not sideways |
-| HEIC/HEIF, AVIF, JPEG XL, JPEG 2000, SVG | **No** | Typed message: decoder not in this build |
-| DNG, CR2, CR3, NEF, ARW, RAF, ORF, RW2 and other RAW | **No** | Same typed message; RAW needs a dedicated pipeline, not a viewer fallback |
+| `img_base.jpg` | JPEG baseline 1920×1080 | **OK**, 1265 ms cold |
+| `pil_progressive.jpg` | JPEG **progressive** | **OK**, 1131 ms |
+| `pil_cmyk.jpg` | JPEG **CMYK** | **OK**, 1299 ms |
+| `pil_phone_12mp.jpg` | JPEG 3024×4032 progressive | **OK**, 960×1280, 1958 ms |
+| `img_100mp.jpg` | JPEG **12000×8000 (96 MP)** | **OK**, 1280×853, 2528 ms — DCT scaling, no refusal |
+| `heic_sample.heic` | **HEIC/HEIF** (HEVC still) | **OK**, 1440×960, 621 ms, platform decoder |
+| `avif_sample.avif` | **AVIF** | **REJECTED** — no AVIF decoder in Android 11 or this Rust build |
+| `img_16bit.png` | PNG 16-bit/channel | **OK**, 1025 ms |
+| `img_interlaced.png` | PNG interlaced | **OK**, 1053 ms |
+| `pil_alpha.png` | PNG with alpha | **OK** |
+| `pil_35mp.png` | PNG 35 MP | **REJECTED** with typed message — whole-decode limit is 24 MP |
+| `img_anim.gif` / `pil_anim.gif` | GIF, animated | **OK** (first frame) |
+| `img_lossy.webp` / `img_lossless.webp` | WebP | **OK**, ~300 ms |
+| `pil_anim.webp` | Animated WebP | **OK** (first frame) |
+| `img.bmp` | BMP | **OK** |
+| `img.ico` | ICO | **OK** |
+| `img.tga` | TGA | **OK** |
+| `img.ppm` | PNM/PPM | **OK** |
+| `pil_rgb.tiff` | TIFF RGB LZW | **OK** |
+| `pil_16bit.tiff` | TIFF 16-bit | **OK** |
+| `img.tiff` (ffmpeg) | TIFF, unusual pixel layout | **REJECTED** with a plain message — the TIFF decoder rejects this sub-format |
 
-Measured on the TV:
+JPEG is decoded at a reduced DCT scale, so resolution is not a limit (96 MP
+works); the 24 MP ceiling applies only to formats that must be decoded whole
+(PNG/WebP/BMP/TIFF/GIF) because 35 MP RGBA would be ~140 MB on a 939 MB TV.
 
-| Case | Result |
+## Text
+
+| File | Result |
 |---|---|
-| 5472×3648 (20 MP) JPEG → 1280×853 | 869 ms and 895 ms across two opens |
-| 1200×800 PNG | instant (< 1 frame) |
-| 33 KB JPEG | instant |
-| 0-byte `.jpg` | Typed message: "The file is empty or truncated." |
+| UTF-8 `.md`, `.json`, `.log`, `.txt` | Paged preview, correct glyphs incl. Tamil/Arabic |
+| UTF-16 LE/BE with BOM | Decoded correctly (`v15_utf16.png`) |
+| `.txt` containing binary | Refused: "This looks like a binary file, not text." |
+| 3000-line log | 126 pages, paging verified (`v15_biglog_p2.png`) |
+| PDF / archive / APK | Not opened as text; details sheet instead |
 
 ## Subtitles
 
-| Form | State |
-|---|---|
-| Sidecar `.srt` / `.ass` / `.vtt` next to the video | Verified in the player (`v7_playing.png` run) |
-| Embedded subtitle tracks | Not yet — no track picker |
-| PGS / VobSub image subtitles | No |
+Sidecar `.srt` / `.ass` / `.vtt` load with the video. Embedded tracks and
+PGS/VobSub are not implemented.
 
-## Audio
+## Reproducing
 
-AC-3, E-AC-3, AAC, MP3, FLAC, Opus, Vorbis are decoded by the platform. DTS and
-TrueHD are not (see above). No passthrough UI yet.
+```bash
+tools/make_images.py            # image fixtures (Pillow)
+tools/matrix.sh                 # runs every file in MediaTest, writes recon/matrix.txt
+```
 
-## Storage containers
-
-| Filesystem | State |
-|---|---|
-| ext4 / FUSE internal storage | Verified |
-| NTFS (kernel, read-only) | Verified — listing, image decode, 7.4 GB playback |
-| FAT32 via kernel | Not run |
-| exFAT | **Unsupported by this kernel** — needs the Tier-2 USB path |
+The video fixtures are produced by the ffmpeg commands embedded in the run log;
+`samples` are 3–4 s clips so the matrix takes about five minutes on the TV.

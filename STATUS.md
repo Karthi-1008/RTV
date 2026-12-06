@@ -17,6 +17,10 @@ Updated 2026-12-06. Target device: TCL C06, MStar MT5867, Android 11, 720p, 1 GB
 | Image viewer with Rust decode, OK=2× zoom, D-pad pan, next/prev | `v6_image.png`, `v6_image_zoom.png` |
 | 20 MP camera JPEG opens (scaled JPEG decode, EXIF orientation) | `recon/shots/v11_20mp.png`, decode log 1280×853 in 869 ms |
 | Unsupported codec gets a specific message, not a raw Media3 dump | 10-bit H.264 → “High 10, decoder is 8-bit only” (`v10_tenbit.png`) |
+| Text preview: UTF-8, UTF-16, 126-page log, binary refusal | `v15_text_md.png`, `v15_utf16.png`, `v15_biglog_p2.png`, `v15_binary.png` |
+| HEIC opens through the platform decoder when Rust has none | 1440×960 in 621 ms, `v16_heic.jpg` |
+| 10-bit HEVC and 40 Mbps H.264 play | `v16_hevc10.jpg`, `v16_40mbps.jpg` |
+| 41-file codec/profile/bitrate matrix measured on device | `docs/MEDIA_MATRIX.md`, raw `recon/matrix.txt` |
 | Video playback: 7.4 GB MKV from NTFS, hardware decode, chrome auto-hide | `v7_playing.png` |
 | All-files permission onboarding with adb fallback copy | code path + `appops` grant verified |
 
@@ -66,9 +70,9 @@ Other measured facts:
 |---|---|
 | P0 Recon + hello-world on TV | **Done** |
 | P1 Foundations (workspace, FFI, build, design tokens) | **Done**, ADR-001 spike still open |
-| P2 Browse (internal + OS-mounted USB, sort, views, focus) | **Partial** — browsing works; search UI, watchers and index not built |
-| P3 Images | **Partial** — viewer + Rust decode: any-resolution JPEG via DCT scaling, EXIF orientation, PNG/GIF/WebP/BMP/TIFF up to 24 MP; no thumbnails, no cache, no HEIC/AVIF/JXL/RAW/SVG |
-| P4 Video | **Partial** — Media3 hardware playback, resume, seek, sidecar subtitles, codec-specific failure messages; `docs/MEDIA_MATRIX.md` written; no 10-bit fallback (hardware has none), no HDR verification |
+| P2 Browse (internal + OS-mounted USB, sort, views, focus, text preview) | **Partial** — browsing and text preview work; search UI, watchers and index not built |
+| P3 Images | **Partial** — viewer + Rust decode: any-resolution JPEG via DCT scaling, EXIF orientation, PNG/GIF/WebP/BMP/ICO/TGA/PNM/DDS/HDR/EXR/QOI up to 24 MP whole-decode, plus HEIC through the platform decoder; no thumbnails, no cache, no AVIF/JXL/RAW/SVG |
+| P4 Video | **Partial** — Media3 hardware playback with decoder fallback, resume, seek, sidecar subtitles, codec-specific failure messages, 41-file measured matrix; HEVC Main10/AV1/VP9/MPEG-2/AVI verified; H.264 10-bit and 4:2:2 are hardware gaps; no HDR verification |
 | P5 Raw USB (Tier 2) | **Not started** — NTFS is read through the kernel's read-only mount |
 | P6 File operations | **Not started** |
 | P7 Polish | **Not started** |
@@ -76,11 +80,16 @@ Other measured facts:
 ## Explicit gaps (do not assume these work)
 
 - Thumbnails, blurhash placeholders, on-disk thumbnail cache, video keyframe thumbs.
-- HEIC/HEIF, AVIF, JPEG XL, JPEG 2000, SVG, DNG/CR2/NEF/ARW and other RAW.
+- AVIF, JPEG XL, JPEG 2000, SVG, DNG/CR2/NEF/ARW and other RAW. HEIC works
+  through the Android platform decoder, not Rust.
 - HDR10/HLG signalling and tone mapping; Dolby Vision and HDR10+ are absent on
   this panel (HWC reports `dv=false`, `hdr10plus=false`).
-- DTS/TrueHD/Atmos: no decoder on this TV. Playback of such audio will surface a
-  player error rather than fake success.
+- DTS/TrueHD/Atmos: no decoder on this TV. Measured: the video track still plays
+  and the audio track is skipped (silent), rather than failing the whole file.
+- H.264 10-bit (High 10) and High 4:2:2, and any 4K file: hardware rejects them;
+  the player explains which profile is at fault.
+- PNG/WebP/TIFF above 24 MP are refused with a typed message (whole-decode RAM
+  cost). JPEG has no such limit.
 - Track picker, subtitle delay, aspect modes, frame-rate matching.
 - Search from the UI (the native `search` entry point exists and is unused).
 - Copy/move/delete, progress tray, undo.

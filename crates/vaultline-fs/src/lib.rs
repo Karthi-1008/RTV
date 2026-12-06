@@ -379,6 +379,147 @@ pub fn search(fs: &dyn VirtualFs, root: &Path, query: &str, limit: usize) -> Vec
     out
 }
 
+/// Extensions the text viewer will open. Deliberately narrow: this is a
+/// preview, not an editor, and a wrong guess on a binary file is worse than
+/// showing the details sheet.
+pub const TEXT_EXT: &[&str] = &[
+    "txt", "text", "md", "markdown", "rst", "log", "nfo", "json", "jsonl", "xml", "yaml", "yml",
+    "toml", "ini", "cfg", "conf", "properties", "env", "csv", "tsv", "srt", "vtt", "ass", "ssa",
+    "html", "htm", "css", "js", "mjs", "ts", "jsx", "tsx", "kt", "kts", "java", "py", "rs", "c",
+    "h", "cpp", "hpp", "cs", "go", "sh", "bash", "zsh", "bat", "cmd", "ps1", "sql", "gradle",
+    "gitignore", "diff", "patch", "tex", "lua", "rb", "php", "swift", "pl", "r", "m", "vim",
+];
+
+pub fn is_text_name(name: &str) -> bool {
+    match ext_of(name) {
+        Some(ext) => TEXT_EXT.contains(&ext.as_str()),
+        // A few very common extensionless text files.
+        None => matches!(
+            name.to_ascii_lowercase().as_str(),
+            "readme" | "license" | "notice" | "makefile" | "dockerfile" | "changelog" | "authors"
+        ),
+    }
+}
+
+/// Hard ceiling for one text preview. The shell paginates, so this is only an
+/// upper bound on what can ever cross the FFI boundary.
+pub const TEXT_MAX_BYTES: usize = 512 * 1024;
+
+#[derive(Debug)]
+pub struct TextPreview {
+    pub text: String,
+    pub bytes: u64,
+    pub truncated: bool,
+    pub encoding: &'static str,
+    pub lines: usize,
+}
+
+/// Reads at most `max_bytes` of a text file, detecting UTF-8/UTF-16 BOMs.
+///
+/// Binary files are rejected with `InvalidData` rather than rendered as noise:
+/// on a TV, mojibake looks like a bug in the app, not in the file.
+pub fn read_text(path: &Path, max_bytes: usize) -> std::io::Result<TextPreview> {
+    use std::io::Read;
+
+    let mut file = std::fs::File::open(path)?;
+    let total = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let cap = max_bytes.clamp(1, TEXT_MAX_BYTES);
+
+    let mut bytes = Vec::with_capacity(cap.min(64 * 1024));
+    let mut chunk = [0u8; 16 * 1024];
+    while bytes.len() < cap {
+        let read = file.read(&mut chunk)?;
+        if read == 0 {
+            break;
+        }
+        let take = (cap - bytes.len()).min(read);
+        bytes.extend_from_slice(&chunk[..take]);
+        if take < read {
+            break;
+        }
+    }
+
+    let truncated = total > bytes.len() as u64;
+    let (mut text, encoding) = decode_text(&bytes)?;
+
+    // Never end mid-line when the cut was ours: a half line reads like data loss.
+    if truncated {
+        if let Some(cut) = text.rfind('\n') {
+            if text.len() - cut < 4096 {
+                text.truncate(cut + 1);
+            }
+        }
+    }
+
+    let lines = text.lines().count();
+    Ok(TextPreview {
+        text,
+        bytes: total,
+        truncated,
+        encoding,
+        lines,
+    })
+}
+
+fn decode_text(bytes: &[u8]) -> std::io::Result<(String, &'static str)> {
+    use std::io::ErrorKind;
+
+    if let Some(body) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        return Ok((String::from_utf8_lossy(body).into_owned(), "UTF-8 BOM"));
+    }
+    if let Some(body) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        let units = utf16_units(body, true);
+        return Ok((String::from_utf16_lossy(&units), "UTF-16 LE"));
+    }
+    if let Some(body) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        let units = utf16_units(body, false);
+        return Ok((String::from_utf16_lossy(&units), "UTF-16 BE"));
+    }
+
+    if looks_binary(bytes) {
+        return Err(std::io::Error::new(
+            ErrorKind::InvalidData,
+            "This looks like a binary file, not text.",
+        ));
+    }
+
+    Ok((String::from_utf8_lossy(bytes).into_owned(), "UTF-8"))
+}
+
+fn utf16_units(body: &[u8], little_endian: bool) -> Vec<u16> {
+    let pairs = body.len() & !1;
+    let mut units = Vec::with_capacity(pairs / 2);
+    let mut index = 0;
+    while index + 1 < pairs {
+        units.push(if little_endian {
+            u16::from_le_bytes([body[index], body[index + 1]])
+        } else {
+            u16::from_be_bytes([body[index], body[index + 1]])
+        });
+        index += 2;
+    }
+    units
+}
+
+fn looks_binary(bytes: &[u8]) -> bool {
+    let probe = &bytes[..bytes.len().min(8192)];
+    if probe.is_empty() {
+        return false;
+    }
+    let mut control = 0usize;
+    for &b in probe {
+        if b == 0 {
+            return true;
+        }
+        let printable = matches!(b, 0x09 | 0x0A | 0x0C | 0x0D) || (0x20..=0x7E).contains(&b);
+        if !printable && b < 0x80 {
+            control += 1;
+        }
+    }
+    // UTF-8 continuation bytes are >= 0x80, so they never count as control.
+    control * 100 > probe.len() * 10
+}
+
 pub fn human_bytes(n: u64) -> String {
     const UNITS: [&str; 6] = ["B", "KB", "MB", "GB", "TB", "PB"];
     let mut value = n as f64;
@@ -458,6 +599,15 @@ mod tests {
         assert_eq!(human_bytes(999), "999 B");
         assert_eq!(human_bytes(1536), "1.5 KB");
         assert_eq!(human_bytes(1_775_054_431), "1.7 GB");
+    }
+
+    #[test]
+    fn text_extensions_are_narrow() {
+        assert!(is_text_name("README"));
+        assert!(is_text_name("notes.md"));
+        assert!(is_text_name("config.yaml"));
+        assert!(!is_text_name("photo.jpg"));
+        assert!(!is_text_name("movie.mkv"));
     }
 
     #[test]

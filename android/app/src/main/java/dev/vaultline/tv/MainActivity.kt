@@ -21,6 +21,12 @@ class MainActivity : ComponentActivity() {
     companion object {
         /** `am start --es path <dir>` opens straight into a folder; used by QA. */
         const val EXTRA_PATH = "path"
+
+        /** `am start --es play <file>` opens one file directly; used by QA. */
+        const val EXTRA_PLAY = "play"
+
+        /** Optional per-launch token, echoed in logs so QA runs cannot mix up files. */
+        const val EXTRA_TOKEN = "token"
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -34,7 +40,10 @@ class MainActivity : ComponentActivity() {
                 if (granted) {
                     BrowserScreen(
                         repo = repo,
-                        initialPath = intent.getStringExtra(EXTRA_PATH),
+                        initialPath = intent.getStringExtra(EXTRA_PATH)
+                            ?: intent.getStringExtra(EXTRA_PLAY)?.substringBeforeLast('/'),
+                        initialPlay = intent.getStringExtra(EXTRA_PLAY),
+                        sessionToken = intent.getStringExtra(EXTRA_TOKEN).orEmpty(),
                         onExit = { finish() },
                     )
                 } else {

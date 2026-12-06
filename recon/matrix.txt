@@ -1,0 +1,42 @@
+av1_720p.mp4 :: play ready token=t1 av1_720p.mp4 video=null 1280x720 fps=30.0 bitrate=-1 transfer=-1 audio=null audioBitrate=null
+avif_sample.avif :: image failed token=t2 path=/storage/emulated/0/Android/data/dev.vaultline.tv/files/MediaTest/avif_sample.avif ms=155 why=.avif needs a decoder that is not in this build yet
+h264_4k_25mbps.mp4 :: play error token=t3 h264_4k_25mbps.mp4 code=4003 name=ERROR_CODE_DECODING_FAILED why=MediaCodecVideoRenderer error, index=0, format=Format(1, null, null, video/avc, avc1.42C033, -1, null, [3840, 2160, 30.0, ColorInfo(Unset color space, Unset color range, Unset color transfer, false, 8bit Luma, 8bit Chroma)], [-1, -1]), format_supported=NO_EXCEEDS_CAPABILITIES
+h264_60fps_20mbps.mp4 :: play ready token=t4 h264_60fps_20mbps.mp4 video=avc1.64002A 1920x1080 fps=60.0 bitrate=-1 transfer=-1 audio=mp4a.40.2 audioBitrate=69426
+h264_ac3.mkv :: play ready token=t5 h264_ac3.mkv video=avc1.640028 1920x1080 fps=-1.0 bitrate=-1 transfer=null audio=null audioBitrate=-1
+h264_baseline_1mbps.mp4 :: play ready token=t6 h264_baseline_1mbps.mp4 video=avc1.42C01E 640x360 fps=30.0 bitrate=-1 transfer=-1 audio=mp4a.40.2 audioBitrate=96418
+h264_dts.mkv :: play ready token=t7 h264_dts.mkv video=avc1.640028 1920x1080 fps=-1.0 bitrate=-1 transfer=null audio=null audioBitrate=null
+h264_high10_10bit.mkv :: play error token=t8 h264_high10_10bit.mkv code=4003 name=ERROR_CODE_DECODING_FAILED why=MediaCodecVideoRenderer error, index=0, format=Format(1, null, null, video/avc, avc1.6E0028, -1, und, [1920, 1080, -1.0, null], [-1, -1]), format_supported=NO_EXCEEDS_CAPABILITIES
+h264_high422.mkv :: play error token=t9 h264_high422.mkv code=4003 name=ERROR_CODE_DECODING_FAILED why=MediaCodecVideoRenderer error, index=0, format=Format(1, null, null, video/avc, avc1.7A0028, -1, und, [1920, 1080, -1.0, null], [-1, -1]), format_supported=NO_EXCEEDS_CAPABILITIES
+h264_high_20mbps.mp4 :: play ready token=t10 h264_high_20mbps.mp4 video=avc1.640029 1920x1080 fps=30.0 bitrate=-1 transfer=-1 audio=mp4a.40.2 audioBitrate=192000
+h264_high_40mbps.mp4 :: play ready token=t11 h264_high_40mbps.mp4 video=avc1.640032 1920x1080 fps=30.0 bitrate=-1 transfer=-1 audio=mp4a.40.2 audioBitrate=192000
+h264_high_8mbps.mp4 :: play ready token=t12 h264_high_8mbps.mp4 video=avc1.640028 1920x1080 fps=30.0 bitrate=-1 transfer=-1 audio=mp4a.40.2 audioBitrate=192000
+h264_main_3mbps.mp4 :: play ready token=t13 h264_main_3mbps.mp4 video=avc1.4D401F 1280x720 fps=30.0 bitrate=-1 transfer=-1 audio=mp4a.40.2 audioBitrate=128000
+heic_sample.heic :: image token=t14 path=/storage/emulated/0/Android/data/dev.vaultline.tv/files/MediaTest/heic_sample.heic decoded=1440x960 ms=621
+hevc_main10_1080p.mkv :: play ready token=t15 hevc_main10_1080p.mkv video=hvc1.2.4.L120.90 1920x1080 fps=-1.0 bitrate=-1 transfer=null audio=mp4a.40.2 audioBitrate=-1
+hevc_main8_1080p.mkv :: play ready token=t16 hevc_main8_1080p.mkv video=hvc1.1.6.L120.90 1920x1080 fps=-1.0 bitrate=-1 transfer=null audio=mp4a.40.2 audioBitrate=-1
+img.bmp :: image token=t17 path=/storage/emulated/0/Android/data/dev.vaultline.tv/files/MediaTest/img.bmp decoded=1280x720 ms=581
+img.ico :: image token=t18 path=/storage/emulated/0/Android/data/dev.vaultline.tv/files/MediaTest/img.ico decoded=256x256 ms=33
+img.ppm :: image token=t19 path=/storage/emulated/0/Android/data/dev.vaultline.tv/files/MediaTest/img.ppm decoded=1024x768 ms=169
+img.tga :: image token=t20 path=/storage/emulated/0/Android/data/dev.vaultline.tv/files/MediaTest/img.tga decoded=1024x768 ms=158
+img.tiff :: image failed token=t21 path=/storage/emulated/0/Android/data/dev.vaultline.tv/files/MediaTest/img.tiff ms=31 why=The encoder or decoder for Tiff does not support the color type `Unknown(24)`
+img_100mp.jpg :: image token=t22 path=/storage/emulated/0/Android/data/dev.vaultline.tv/files/MediaTest/img_100mp.jpg decoded=1280x853 ms=2528
+img_16bit.png :: image token=t23 path=/storage/emulated/0/Android/data/dev.vaultline.tv/files/MediaTest/img_16bit.png decoded=1280x720 ms=1025
+img_anim.gif :: image token=t24 path=/storage/emulated/0/Android/data/dev.vaultline.tv/files/MediaTest/img_anim.gif decoded=640x480 ms=38
+img_base.jpg :: image token=t25 path=/storage/emulated/0/Android/data/dev.vaultline.tv/files/MediaTest/img_base.jpg decoded=1280x720 ms=1265
+img_interlaced.png :: image token=t26 path=/storage/emulated/0/Android/data/dev.vaultline.tv/files/MediaTest/img_interlaced.png decoded=1280x720 ms=1053
+img_lossless.webp :: image token=t27 path=/storage/emulated/0/Android/data/dev.vaultline.tv/files/MediaTest/img_lossless.webp decoded=1280x720 ms=297
+img_lossy.webp :: image token=t28 path=/storage/emulated/0/Android/data/dev.vaultline.tv/files/MediaTest/img_lossy.webp decoded=1280x720 ms=298
+mpeg2_1080p.ts :: play ready token=t29 mpeg2_1080p.ts video=null 1920x1080 fps=-1.0 bitrate=-1 transfer=null audio=null audioBitrate=-1
+mpeg4_asp.avi :: play ready token=t30 mpeg4_asp.avi video=null 1280x720 fps=-1.0 bitrate=-1 transfer=null audio=null audioBitrate=-1
+pil_16bit.tiff :: image token=t31 path=/storage/emulated/0/Android/data/dev.vaultline.tv/files/MediaTest/pil_16bit.tiff decoded=1280x720 ms=281
+pil_35mp.png :: image failed token=t32 path=/storage/emulated/0/Android/data/dev.vaultline.tv/files/MediaTest/pil_35mp.png ms=32 why=This image is 35 MP and this format must be decoded whole; the limit is 24 MP.
+pil_alpha.png :: image token=t33 path=/storage/emulated/0/Android/data/dev.vaultline.tv/files/MediaTest/pil_alpha.png decoded=800x600 ms=249
+pil_anim.gif :: image token=t34 path=/storage/emulated/0/Android/data/dev.vaultline.tv/files/MediaTest/pil_anim.gif decoded=640x360 ms=37
+pil_anim.webp :: image token=t35 path=/storage/emulated/0/Android/data/dev.vaultline.tv/files/MediaTest/pil_anim.webp decoded=640x360 ms=230
+pil_base.jpg :: image token=t36 path=/storage/emulated/0/Android/data/dev.vaultline.tv/files/MediaTest/pil_base.jpg decoded=1280x720 ms=1011
+pil_cmyk.jpg :: image token=t37 path=/storage/emulated/0/Android/data/dev.vaultline.tv/files/MediaTest/pil_cmyk.jpg decoded=1280x720 ms=1299
+pil_phone_12mp.jpg :: image token=t38 path=/storage/emulated/0/Android/data/dev.vaultline.tv/files/MediaTest/pil_phone_12mp.jpg decoded=960x1280 ms=1958
+pil_progressive.jpg :: image token=t39 path=/storage/emulated/0/Android/data/dev.vaultline.tv/files/MediaTest/pil_progressive.jpg decoded=1280x720 ms=1131
+pil_rgb.tiff :: image token=t40 path=/storage/emulated/0/Android/data/dev.vaultline.tv/files/MediaTest/pil_rgb.tiff decoded=1280x720 ms=974
+vp9_1080p.webm :: play ready token=t41 vp9_1080p.webm video=null 1920x1080 fps=-1.0 bitrate=-1 transfer=null audio=null audioBitrate=-1
+MATRIX_DONE

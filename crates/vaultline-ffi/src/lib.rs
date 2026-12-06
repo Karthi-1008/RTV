@@ -415,6 +415,72 @@ pub extern "system" fn Java_dev_vaultline_core_NativeBridge_formatBytes<'l>(
     emit(&mut env, core_fs::human_bytes(n))
 }
 
+#[derive(Serialize)]
+struct TextJson {
+    path: String,
+    text: String,
+    bytes: u64,
+    truncated: bool,
+    encoding: &'static str,
+    lines: usize,
+}
+
+/// True when the shell should open this name in the text viewer. Kept native so
+/// the extension list lives in exactly one place (`vaultline-fs`).
+#[no_mangle]
+pub extern "system" fn Java_dev_vaultline_core_NativeBridge_isTextName<'l>(
+    mut env: JNIEnv<'l>,
+    _this: JObject<'l>,
+    name: JString<'l>,
+) -> jni::sys::jboolean {
+    match read_java_string(&mut env, &name) {
+        Some(name) if core_fs::is_text_name(&name) => 1,
+        _ => 0,
+    }
+}
+
+/// Text preview for the viewer: bounded, BOM-aware, and it refuses binaries.
+#[no_mangle]
+pub extern "system" fn Java_dev_vaultline_core_NativeBridge_readText<'l>(
+    mut env: JNIEnv<'l>,
+    _this: JObject<'l>,
+    path: JString<'l>,
+    max_bytes: jni::sys::jint,
+) -> jstring {
+    let Some(path) = read_java_string(&mut env, &path) else {
+        return emit(&mut env, error_json("bad_path", "path was not a valid UTF-8 string"));
+    };
+    let cap = (max_bytes.max(1024) as usize).min(core_fs::TEXT_MAX_BYTES);
+
+    let payload = guard(move || {
+        let target = Path::new(&path);
+        let name = target
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+            .to_string();
+        if !core_fs::is_text_name(&name) {
+            return error_json("not_text", "This file type has no text preview.");
+        }
+        match core_fs::read_text(target, cap) {
+            Ok(preview) => serde_json::to_string(&TextJson {
+                path,
+                text: preview.text,
+                bytes: preview.bytes,
+                truncated: preview.truncated,
+                encoding: preview.encoding,
+                lines: preview.lines,
+            })
+            .unwrap_or_else(|_| error_json("serialize", "text could not be encoded")),
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                error_json("binary", e.to_string())
+            }
+            Err(e) => error_json("io", e.to_string()),
+        }
+    });
+    emit(&mut env, payload)
+}
+
 /// Class label for a filename, used when the shell renders a placeholder.
 #[no_mangle]
 pub extern "system" fn Java_dev_vaultline_core_NativeBridge_classOf<'l>(
