@@ -1,0 +1,103 @@
+# Vaultline
+
+A fast, D-pad-first file manager for Android TV, with a Rust core and a thin
+Kotlin shell. Built and verified against a TCL C06 (MStar MT5867, Android 11,
+720p, 1 GB RAM, 32-bit userspace).
+
+## What works today
+
+- Browses internal storage and OS-mounted USB volumes at real paths.
+- Grid and dense list modes, natural sorting, sort by name/size/date/type.
+- Custom TV focus ring, MENU actions (sort, order, layout, rescan, switch storage).
+- Real metadata (size, date, filesystem type, free space, read-only state).
+- Image viewer: Rust decode. JPEG of any resolution is decoded at a reduced DCT
+  scale (a 20 MP photo opens in ~0.9 s instead of being refused); PNG, GIF, WebP,
+  BMP and TIFF up to 24 MP; EXIF orientation; D-pad zoom, pan, next/previous.
+- Video and audio playback through Media3 with the TV's hardware decoder, resume
+  position, 10-second seek, sidecar `.srt/.ass/.vtt` subtitles, and a specific
+  message when the TV lacks the decoder (e.g. 10-bit H.264). What plays on this
+  hardware is measured in `docs/MEDIA_MATRIX.md`.
+- All-files-access onboarding, including the adb fallback for TVs whose Settings
+  app has no such screen.
+
+See `STATUS.md` for what is **not** built yet, with no optimism applied.
+
+## Build and install
+
+Requirements: Rust stable with the three Android targets, NDK 26.1, Android SDK
+34, JDK 17, adb, and a connected TV.
+
+```bash
+# one command: Rust core -> signed release APK
+./tools/build.sh
+
+# build, install, launch, screenshot on the TV
+ANDROID_SERIAL=192.168.0.9:5555 ./tools/run.sh
+```
+
+Useful environment variables:
+
+| Variable | Meaning |
+|---|---|
+| `TARGETS` | Space-separated ABIs, default `armeabi-v7a arm64-v8a x86_64` |
+| `ANDROID_SERIAL` | adb serial of the TV |
+| `ANDROID_NDK_HOME` | NDK path if not under the default SDK |
+
+The dev keystore is intentionally **not** committed. Create it once (the build
+reads it from `android/app/vaultline-dev.jks`):
+
+```bash
+keytool -genkeypair -keystore android/app/vaultline-dev.jks \
+  -storepass vaultline -keypass vaultline -alias vaultline \
+  -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Vaultline Dev"
+```
+
+The first install needs storage access:
+
+```bash
+adb shell appops set --uid dev.vaultline.tv MANAGE_EXTERNAL_STORAGE allow
+```
+
+The app also offers a setup screen that tries the system settings route first.
+
+Open a folder directly (used by QA and deep links):
+
+```bash
+adb shell am start -n dev.vaultline.tv/.MainActivity --es path /storage/3410D3CE10D394E8
+```
+
+## Tests and benchmarks
+
+```bash
+cargo test --workspace          # host unit tests (sort, classify, errors, sizes)
+cargo clippy --workspace -- -D warnings
+```
+
+On-device listing benchmark (runs the real core on the TV, including FUSE/NTFS):
+
+```bash
+cargo ndk --platform 29 -t armv7-linux-androideabi build --release --bin vaultline-bench
+adb push target/armv7-linux-androideabi/release/vaultline-bench /data/local/tmp/
+adb shell chmod 755 /data/local/tmp/vaultline-bench
+adb shell /data/local/tmp/vaultline-bench /sdcard/Android/data/dev.vaultline.tv/files/bench10k 7
+```
+
+## Layout
+
+```
+crates/
+  vaultline-vfs/    VirtualFs trait + OS-backed implementation, mount fs type
+  vaultline-fs/     classify, natural sort, listing, search, size formatting
+  vaultline-image/  bounded image decode for the viewer
+  vaultline-ffi/    the only JNI surface, panic-contained
+  vaultline-bench/  on-device benchmark binary
+android/app/        Kotlin shell: Activity, storage, Media3, Compose UI
+docs/               device report, ADRs
+recon/              raw device dumps and TV screenshots
+tools/              build.sh, run.sh
+```
+
+## Licensing
+
+Apache-2.0 for this repository. Third-party notices and patent caveats are in
+`NOTICE.md`.

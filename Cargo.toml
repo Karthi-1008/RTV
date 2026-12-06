@@ -1,0 +1,28 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/vaultline-vfs",
+    "crates/vaultline-fs",
+    "crates/vaultline-image",
+    "crates/vaultline-ffi",
+    "crates/vaultline-bench",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+rust-version = "1.77"
+
+# Android TV release tuning (see docs/ADR-003-build.md).
+# panic = "unwind" on purpose: every JNI entry point is wrapped in catch_unwind,
+# which is only possible with unwinding. A panic that escapes would abort, so the
+# boundary catches it and returns a typed error to Kotlin instead.
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+panic = "unwind"
+overflow-checks = false
+debug = false

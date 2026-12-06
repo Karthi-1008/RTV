@@ -1,0 +1,948 @@
+package dev.vaultline.tv.ui
+
+import android.text.format.DateFormat
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.vaultline.core.NativeBridge
+import dev.vaultline.tv.data.FileRow
+import dev.vaultline.tv.data.SortKey
+import dev.vaultline.tv.data.StatInfo
+import dev.vaultline.tv.data.StorageRepository
+import dev.vaultline.tv.data.ViewMode
+import dev.vaultline.tv.data.VolumeInfo
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private enum class Zone { Rail, Content }
+
+private data class LoadError(val code: String, val message: String)
+
+private data class BrowserAction(val label: String, val value: String, val run: () -> Unit)
+
+@Composable
+fun BrowserScreen(repo: StorageRepository, initialPath: String?, onExit: () -> Unit) {
+    var volumes by remember { mutableStateOf<List<VolumeInfo>>(emptyList()) }
+    var volumeIndex by remember { mutableIntStateOf(0) }
+    var path by remember { mutableStateOf("") }
+    var rows by remember { mutableStateOf<List<FileRow>>(emptyList()) }
+    var selected by remember { mutableIntStateOf(0) }
+    var railIndex by remember { mutableIntStateOf(0) }
+    var zone by remember { mutableStateOf(Zone.Content) }
+    var mode by remember { mutableStateOf(ViewMode.Grid) }
+    var sortKey by remember { mutableStateOf(SortKey.Name) }
+    var sortDesc by remember { mutableStateOf(false) }
+    var loading by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf<LoadError?>(null) }
+    var refreshToken by remember { mutableIntStateOf(0) }
+    var showActions by remember { mutableStateOf(false) }
+    var actionIndex by remember { mutableIntStateOf(0) }
+    var detailsFor by remember { mutableStateOf<FileRow?>(null) }
+    var photoSet by remember { mutableStateOf<List<FileRow>?>(null) }
+    var photoStart by remember { mutableIntStateOf(0) }
+    var playingFile by remember { mutableStateOf<FileRow?>(null) }
+    var confirmExit by remember { mutableStateOf(false) }
+    var exitChoice by remember { mutableIntStateOf(0) }
+    var nativeMs by remember { mutableIntStateOf(0) }
+    var wallMs by remember { mutableIntStateOf(0) }
+    var stats by remember { mutableStateOf<Map<String, StatInfo>>(emptyMap()) }
+
+    val gridState = rememberLazyGridState()
+    val listState = rememberLazyListState()
+    val focusRequester = remember { FocusRequester() }
+    val dateFormat = remember { SimpleDateFormat("d MMM yyyy  HH:mm", Locale.getDefault()) }
+
+    val volume = volumes.getOrNull(volumeIndex)
+
+    LaunchedEffect(Unit) {
+        val loaded = withContext(Dispatchers.IO) {
+            runCatching { repo.volumes() }.getOrDefault(emptyList())
+        }
+        volumes = loaded
+        if (loaded.isNotEmpty()) {
+            val start = initialPath?.takeIf { it.isNotBlank() && java.io.File(it).exists() }
+            val index = start?.let { target ->
+                val found = loaded.indexOfFirst {
+                    target == it.path || target.startsWith(it.path.trimEnd('/') + "/")
+                }
+                if (found >= 0) found else 0
+            } ?: 0
+            volumeIndex = index
+            railIndex = index
+            path = start ?: loaded[index].path
+        } else {
+            loading = false
+            error = LoadError("no_volumes", "No storage volumes are visible yet.")
+        }
+    }
+
+    LaunchedEffect(path, sortKey, sortDesc, refreshToken) {
+        if (path.isEmpty()) return@LaunchedEffect
+        loading = true
+        error = null
+        stats = emptyMap()
+        val began = android.os.SystemClock.elapsedRealtime()
+        // Name sorting is the fast path: readdir + d_type only. Sorting by size
+        // or date genuinely needs every entry's metadata, so it pays the stat
+        // cost once instead of lying about the order.
+        val detailed = sortKey != SortKey.Name
+        val json = withContext(Dispatchers.IO) {
+            runCatching {
+                NativeBridge.list(path, sortKey.wire, if (sortDesc) "desc" else "asc", detailed)
+            }.getOrNull()
+        }
+        wallMs = (android.os.SystemClock.elapsedRealtime() - began).toInt()
+        val (parsedRows, parsedError, ms) = parseListing(json)
+        rows = parsedRows
+        error = parsedError
+        nativeMs = ms
+        selected = 0
+        loading = false
+        android.util.Log.i(
+            "Vaultline",
+            "list path=$path entries=${parsedRows.size} core=${ms}ms wall=${wallMs}ms detailed=$detailed",
+        )
+    }
+
+    // Metadata for what is on screen, not for the whole folder. This is what
+    // keeps a 10k-entry listing fast while the grid still shows real sizes.
+    LaunchedEffect(rows, selected, sortKey) {
+        if (rows.isEmpty() || sortKey != SortKey.Name) return@LaunchedEffect
+        val from = (selected - 8).coerceAtLeast(0)
+        val to = (selected + 56).coerceAtMost(rows.lastIndex)
+        val missing = rows.subList(from, to + 1)
+            .filter { !it.isDir && !it.metaLoaded && !stats.containsKey(it.path) }
+        if (missing.isEmpty()) return@LaunchedEffect
+        val json = withContext(Dispatchers.IO) {
+            runCatching { NativeBridge.statMany(missing.map { it.path }.toTypedArray()) }
+                .onFailure { android.util.Log.w("Vaultline", "statMany failed: ${it.message}") }
+                .getOrNull()
+        } ?: return@LaunchedEffect
+        val fetched = parseStats(json)
+        android.util.Log.i("Vaultline", "stats requested=${missing.size} returned=${fetched.size}")
+        stats = stats + fetched
+    }
+
+    LaunchedEffect(selected, mode) {
+        if (rows.isEmpty()) return@LaunchedEffect
+        if (mode == ViewMode.Grid) {
+            gridState.animateScrollToItem(selected.coerceIn(0, rows.lastIndex))
+        } else {
+            listState.animateScrollToItem(selected.coerceIn(0, rows.lastIndex))
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        runCatching { focusRequester.requestFocus() }
+    }
+
+    fun goUp(): Boolean {
+        val root = volume?.path?.trimEnd('/') ?: return false
+        val current = path.trimEnd('/')
+        if (current.length <= root.length) return false
+        val parent = current.substringBeforeLast('/', root)
+        path = parent.ifEmpty { root }
+        return true
+    }
+
+    fun open(index: Int) {
+        val row = rows.getOrNull(index) ?: return
+        if (row.isDir) {
+            path = row.path
+            selected = 0
+            zone = Zone.Content
+            return
+        }
+        when (row.cls) {
+            "image" -> {
+                val gallery = rows.filter { it.cls == "image" }
+                photoStart = gallery.indexOfFirst { it.path == row.path }.coerceAtLeast(0)
+                photoSet = gallery
+            }
+            "video", "audio" -> playingFile = row
+            else -> detailsFor = row
+        }
+    }
+
+    fun applyVolume(index: Int) {
+        val target = volumes.getOrNull(index) ?: return
+        volumeIndex = index
+        railIndex = index
+        path = target.path
+        zone = Zone.Content
+        selected = 0
+    }
+
+    val actions: List<BrowserAction> = listOf(
+        BrowserAction("Sort by", sortKey.label) { sortKey = sortKey.next() },
+        BrowserAction("Order", if (sortDesc) "Descending" else "Ascending") { sortDesc = !sortDesc },
+        BrowserAction("Layout", if (mode == ViewMode.Grid) "Grid" else "List") {
+            mode = if (mode == ViewMode.Grid) ViewMode.List else ViewMode.Grid
+        },
+        BrowserAction("Rescan", "Reload this folder") { refreshToken += 1 },
+        BrowserAction("Storage", volume?.label ?: "None") {
+            zone = Zone.Rail
+            showActions = false
+        },
+    )
+
+    BackHandler {
+        when {
+            detailsFor != null -> detailsFor = null
+            showActions -> showActions = false
+            confirmExit -> confirmExit = false
+            zone == Zone.Rail -> zone = Zone.Content
+            !goUp() -> confirmExit = true
+        }
+    }
+
+    BoxWithConstraints(Modifier.fillMaxSize().background(Vault.Bg)) {
+        // Columns must be derived from the content area, not the window: the
+        // rail (236 dp), its divider and gutters are not available to the grid.
+        val contentWidth = maxWidth - Vault.Gutter * 2 - 257.dp
+        val columns = maxOf(2, (contentWidth / 200.dp).toInt())
+
+        fun handleKey(event: KeyEvent, columns: Int): Boolean {
+            if (event.type != KeyEventType.KeyDown) return false
+            val repeat = event.nativeKeyEvent.repeatCount > 0
+
+            if (confirmExit) {
+                return when (event.key) {
+                    Key.DirectionLeft, Key.DirectionRight -> {
+                        exitChoice = 1 - exitChoice
+                        true
+                    }
+                    Key.DirectionCenter, Key.Enter -> {
+                        if (!repeat) {
+                            if (exitChoice == 1) onExit() else confirmExit = false
+                        }
+                        true
+                    }
+                    else -> false
+                }
+            }
+
+            if (detailsFor != null) {
+                return when (event.key) {
+                    Key.DirectionCenter, Key.Enter, Key.Menu -> {
+                        detailsFor = null
+                        true
+                    }
+                    else -> false
+                }
+            }
+
+            if (showActions) {
+                return when (event.key) {
+                    Key.DirectionUp -> {
+                        actionIndex = (actionIndex - 1).coerceAtLeast(0)
+                        true
+                    }
+                    Key.DirectionDown -> {
+                        actionIndex = (actionIndex + 1).coerceAtMost(actions.lastIndex)
+                        true
+                    }
+                    Key.DirectionCenter, Key.Enter -> {
+                        if (!repeat) actions.getOrNull(actionIndex)?.run?.invoke()
+                        true
+                    }
+                    Key.Menu -> {
+                        showActions = false
+                        true
+                    }
+                    else -> false
+                }
+            }
+
+            return when (event.key) {
+                Key.DirectionUp -> {
+                    if (zone == Zone.Rail) {
+                        railIndex = (railIndex - 1).coerceAtLeast(0)
+                    } else {
+                        selected = (selected - if (mode == ViewMode.Grid) columns else 1)
+                            .coerceAtLeast(0)
+                    }
+                    true
+                }
+                Key.DirectionDown -> {
+                    if (zone == Zone.Rail) {
+                        railIndex = (railIndex + 1).coerceAtMost(volumes.lastIndex.coerceAtLeast(0))
+                    } else {
+                        selected = (selected + if (mode == ViewMode.Grid) columns else 1)
+                            .coerceAtMost(rows.lastIndex.coerceAtLeast(0))
+                    }
+                    true
+                }
+                Key.DirectionLeft -> {
+                    if (zone == Zone.Rail) {
+                        false
+                    } else if (mode == ViewMode.List || selected % columns == 0) {
+                        zone = Zone.Rail
+                        railIndex = volumeIndex
+                        true
+                    } else {
+                        selected = (selected - 1).coerceAtLeast(0)
+                        true
+                    }
+                }
+                Key.DirectionRight -> {
+                    if (zone == Zone.Rail) {
+                        zone = Zone.Content
+                        true
+                    } else {
+                        selected = (selected + 1).coerceAtMost(rows.lastIndex.coerceAtLeast(0))
+                        true
+                    }
+                }
+                Key.DirectionCenter, Key.Enter -> {
+                    if (!repeat) {
+                        if (zone == Zone.Rail) applyVolume(railIndex) else open(selected)
+                    }
+                    true
+                }
+                Key.Menu -> {
+                    showActions = true
+                    actionIndex = 0
+                    true
+                }
+                Key.ChannelUp -> {
+                    if (zone == Zone.Content) {
+                        selected = (selected - columns * 4).coerceAtLeast(0)
+                    }
+                    true
+                }
+                Key.ChannelDown -> {
+                    if (zone == Zone.Content) {
+                        selected = (selected + columns * 4).coerceAtMost(rows.lastIndex.coerceAtLeast(0))
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+
+        Column(
+            Modifier
+                .fillMaxSize()
+                .padding(horizontal = Vault.Gutter, vertical = 28.dp)
+                .focusRequester(focusRequester)
+                .focusable()
+                .onKeyEvent { handleKey(it, columns) },
+        ) {
+            TopBar(
+                crumbs = breadcrumb(volume, path),
+                subtitle = buildString {
+                    append(if (mode == ViewMode.Grid) "GRID" else "LIST")
+                    append("  ·  ")
+                    append(sortKey.label.uppercase())
+                    if (sortDesc) append(" ↓")
+                    if (!loading) append("  ·  ${rows.size} items")
+                },
+            )
+            Spacer(Modifier.height(14.dp))
+            Hairline()
+
+            Row(Modifier.weight(1f).fillMaxWidth()) {
+                Column(Modifier.width(236.dp).fillMaxHeight().padding(top = 14.dp, end = 20.dp)) {
+                    MicroLabel("STORAGE")
+                    Spacer(Modifier.height(10.dp))
+                    volumes.forEachIndexed { index, item ->
+                        VolumeRow(
+                            volume = item,
+                            focused = zone == Zone.Rail && railIndex == index,
+                            freeText = bytes(item.free),
+                            totalText = bytes(item.total),
+                        )
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    if (volumes.isEmpty()) {
+                        BasicText(
+                            "Looking for drives…",
+                            style = VaultType.Meta.copy(color = Vault.TextMuted),
+                        )
+                    }
+                }
+
+                Box(Modifier.width(1.dp).fillMaxHeight().background(Vault.Hairline))
+                Spacer(Modifier.width(20.dp))
+
+                Column(Modifier.weight(1f).fillMaxHeight()) {
+                    when {
+                        loading && rows.isEmpty() -> SkeletonGrid(mode)
+                        error != null -> ErrorState(error!!, volume)
+                        rows.isEmpty() -> EmptyState()
+                        mode == ViewMode.Grid -> LazyVerticalGrid(
+                            columns = GridCells.Fixed(columns),
+                            state = gridState,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            items(rows.size) { index ->
+                                GridCell(
+                                    row = rows[index],
+                                    focused = zone == Zone.Content && selected == index,
+                                    stat = stats[rows[index].path],
+                                )
+                            }
+                        }
+                        else -> LazyColumnRows(
+                            rows = rows,
+                            selected = selected,
+                            focused = zone == Zone.Content,
+                            state = listState,
+                            dateFormat = dateFormat,
+                            stats = stats,
+                        )
+                    }
+                }
+            }
+
+            Hairline()
+            StatusStrip(
+                rows = rows,
+                selected = rows.getOrNull(selected),
+                selectedStat = rows.getOrNull(selected)?.let { stats[it.path] },
+                loading = loading,
+                nativeMs = nativeMs,
+                wallMs = wallMs,
+                readOnly = volume?.readOnly == true,
+            )
+        }
+
+        if (showActions) {
+            ActionsOverlay(
+                actions = actions,
+                index = actionIndex,
+                onPick = { index ->
+                    actionIndex = index
+                    actions[index].run()
+                },
+            )
+        }
+
+        detailsFor?.let { row ->
+            DetailsOverlay(row = row, dateFormat = dateFormat) { detailsFor = null }
+        }
+
+        if (confirmExit) {
+            ExitOverlay(
+                choice = exitChoice,
+                onStay = { confirmExit = false },
+                onExit = onExit,
+            )
+        }
+
+        photoSet?.let { gallery ->
+            ImageViewer(
+                images = gallery,
+                startIndex = photoStart,
+                onClose = { photoSet = null },
+            )
+        }
+
+        playingFile?.let { file ->
+            VideoPlayer(file = file, onClose = { playingFile = null })
+        }
+    }
+}
+
+@Composable
+private fun TopBar(crumbs: String, subtitle: String) {
+    Row(
+        Modifier.fillMaxWidth().height(52.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.width(4.dp).height(30.dp).background(Vault.Accent))
+        Spacer(Modifier.width(14.dp))
+        BasicText(
+            crumbs,
+            Modifier.weight(1f).padding(end = 24.dp),
+            style = VaultType.Title.copy(color = Vault.TextPrimary),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        MicroLabel(subtitle)
+    }
+}
+
+@Composable
+private fun GridCell(row: FileRow, focused: Boolean, stat: StatInfo?) {
+    FocusFrame(focused, Modifier.height(178.dp).fillMaxWidth()) {
+        Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 12.dp)) {
+            Glyph(
+                row.cls,
+                Modifier.size(32.dp),
+                tint = if (focused) Vault.Accent else Vault.TextSecondary,
+            )
+            Spacer(Modifier.height(10.dp))
+            BasicText(
+                row.name,
+                style = VaultType.Body.copy(color = Vault.TextPrimary),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.weight(1f))
+            val size = stat?.size ?: if (row.metaLoaded) row.size else null
+            BasicText(
+                if (row.isDir || size == null) row.classLabel
+                else "${row.classLabel}  ·  ${bytes(size)}",
+                style = VaultType.Micro.copy(color = Vault.TextMuted, letterSpacing = 0.6.sp),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun LazyColumnRows(
+    rows: List<FileRow>,
+    selected: Int,
+    focused: Boolean,
+    state: androidx.compose.foundation.lazy.LazyListState,
+    dateFormat: SimpleDateFormat,
+    stats: Map<String, StatInfo>,
+) {
+    androidx.compose.foundation.lazy.LazyColumn(
+        state = state,
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        items(rows.size) { index ->
+            val row = rows[index]
+            val isFocused = focused && selected == index
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .height(42.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(if (isFocused) Vault.SurfaceRaised else Color.Transparent)
+                    .border(
+                        width = if (isFocused) 2.dp else 0.dp,
+                        color = if (isFocused) Vault.Accent else Color.Transparent,
+                        shape = RoundedCornerShape(2.dp),
+                    )
+                    .padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Glyph(
+                    row.cls,
+                    Modifier.size(18.dp),
+                    tint = if (isFocused) Vault.Accent else Vault.TextSecondary,
+                )
+                Spacer(Modifier.width(12.dp))
+                BasicText(
+                    row.name,
+                    Modifier.weight(1f),
+                    style = VaultType.Body.copy(color = Vault.TextPrimary),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                BasicText(
+                    row.classLabel.uppercase(),
+                    Modifier.width(112.dp),
+                    style = VaultType.Micro.copy(color = Vault.TextMuted, letterSpacing = 0.9.sp),
+                    maxLines = 1,
+                )
+                val size = stats[row.path]?.size ?: if (row.metaLoaded) row.size else null
+                val modified = stats[row.path]?.modified ?: row.modified
+                BasicText(
+                    when {
+                        row.isDir -> "—"
+                        size != null -> bytes(size)
+                        else -> ""
+                    },
+                    Modifier.width(96.dp),
+                    style = VaultType.Meta.copy(
+                        color = Vault.TextSecondary,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                    ),
+                    maxLines = 1,
+                )
+                BasicText(
+                    modified?.let { dateFormat.format(Date(it)) } ?: "—",
+                    Modifier.width(150.dp),
+                    style = VaultType.Meta.copy(
+                        color = Vault.TextMuted,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                    ),
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SkeletonGrid(mode: ViewMode) {
+    Column(Modifier.fillMaxSize()) {
+        repeat(if (mode == ViewMode.Grid) 6 else 10) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(if (mode == ViewMode.Grid) 64.dp else 38.dp)
+                    .padding(vertical = 4.dp)
+                    .background(Vault.Surface),
+            )
+            Spacer(Modifier.height(6.dp))
+        }
+    }
+}
+
+@Composable
+private fun EmptyState() {
+    Column(Modifier.fillMaxSize().padding(top = 24.dp)) {
+        BasicText("Nothing in here.", style = VaultType.Title.copy(color = Vault.TextPrimary))
+        Spacer(Modifier.height(8.dp))
+        BasicText(
+            "This folder is empty. Press BACK to go up.",
+            style = VaultType.Body.copy(color = Vault.TextSecondary),
+        )
+    }
+}
+
+@Composable
+private fun ErrorState(error: LoadError, volume: VolumeInfo?) {
+    val title = when (error.code) {
+        "not_found" -> "This folder is gone"
+        "permission_denied" -> "Android blocked this folder"
+        "not_a_directory" -> "That is not a folder"
+        else -> "Can't read this folder"
+    }
+    val detail = when (error.code) {
+        "not_found" ->
+            if (volume?.removable == true) "The drive may have been removed. Reconnect it and press MENU → Rescan."
+            else "It was moved or deleted while you were looking at it."
+        "permission_denied" ->
+            "Vaultline needs all-files access for this location. Open setup from the home screen."
+        else -> error.message
+    }
+    Column(Modifier.fillMaxSize().padding(top = 24.dp)) {
+        BasicText(title, style = VaultType.Title.copy(color = Vault.TextPrimary))
+        Spacer(Modifier.height(10.dp))
+        BasicText(
+            detail,
+            style = VaultType.Body.copy(color = Vault.TextSecondary),
+            modifier = Modifier.fillMaxWidth(0.8f),
+        )
+        Spacer(Modifier.height(18.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            BasicText("MENU", style = VaultType.Micro.copy(color = Vault.Accent, letterSpacing = 1.6.sp))
+            Spacer(Modifier.width(8.dp))
+            BasicText("rescan or change storage", style = VaultType.Meta.copy(color = Vault.TextMuted))
+        }
+    }
+}
+
+@Composable
+private fun StatusStrip(
+    rows: List<FileRow>,
+    selected: FileRow?,
+    selectedStat: StatInfo?,
+    loading: Boolean,
+    nativeMs: Int,
+    wallMs: Int,
+    readOnly: Boolean,
+) {
+    val facts = when {
+        loading -> "Reading folder…"
+        selected != null -> buildString {
+            append(selected.classLabel.uppercase())
+            val size = selectedStat?.size ?: if (selected.metaLoaded) selected.size else null
+            if (!selected.isDir && size != null) append("  ·  ${bytes(size)}")
+            append("  ·  ")
+            append(selected.name)
+        }
+        rows.isNotEmpty() -> "${rows.size} items"
+        else -> ""
+    }
+
+    Row(
+        Modifier.fillMaxWidth().height(48.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BasicText(
+            facts,
+            Modifier.weight(1f),
+            style = VaultType.Meta.copy(color = Vault.TextSecondary),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (readOnly) {
+            MicroLabel("READ-ONLY DRIVE", color = Vault.AccentDim)
+            Spacer(Modifier.width(18.dp))
+        }
+        if (!loading && rows.isNotEmpty()) {
+            BasicText(
+                "core ${nativeMs}ms",
+                style = VaultType.Mono.copy(color = Vault.TextMuted.copy(alpha = 0.8f)),
+                maxLines = 1,
+            )
+            Spacer(Modifier.width(16.dp))
+        }
+        MicroLabel("OK OPEN   MENU   BACK")
+    }
+}
+
+@Composable
+private fun ActionsOverlay(actions: List<BrowserAction>, index: Int, onPick: (Int) -> Unit) {
+    Box(Modifier.fillMaxSize().background(Color(0xB3000000))) {
+        Column(
+            Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = Vault.Gutter, top = 60.dp, bottom = 60.dp)
+                .width(360.dp)
+                .background(Vault.Surface)
+                .border(1.dp, Vault.Hairline)
+                .padding(18.dp),
+        ) {
+            MicroLabel("ACTIONS", color = Vault.Accent)
+            Spacer(Modifier.height(14.dp))
+            actions.forEachIndexed { i, action ->
+                val focused = i == index
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(56.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(if (focused) Vault.SurfaceRaised else Color.Transparent)
+                        .border(
+                            if (focused) 2.dp else 0.dp,
+                            if (focused) Vault.Accent else Color.Transparent,
+                            RoundedCornerShape(2.dp),
+                        )
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    BasicText(
+                        action.label,
+                        Modifier.weight(1f),
+                        style = VaultType.Body.copy(color = Vault.TextPrimary),
+                    )
+                    BasicText(
+                        action.value,
+                        style = VaultType.Meta.copy(color = if (focused) Vault.Accent else Vault.TextSecondary),
+                    )
+                }
+                Spacer(Modifier.height(2.dp))
+            }
+            Spacer(Modifier.height(14.dp))
+            BasicText(
+                "OK applies · BACK closes",
+                style = VaultType.Micro.copy(color = Vault.TextMuted, letterSpacing = 1.2.sp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun DetailsOverlay(row: FileRow, dateFormat: SimpleDateFormat, onClose: () -> Unit) {
+    Box(Modifier.fillMaxSize().background(Color(0xB3000000))) {
+        Column(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 56.dp)
+                .fillMaxWidth(0.72f)
+                .background(Vault.Surface)
+                .border(1.dp, Vault.Hairline)
+                .padding(24.dp),
+        ) {
+            MicroLabel("DETAILS", color = Vault.Accent)
+            Spacer(Modifier.height(10.dp))
+            BasicText(
+                row.name,
+                style = VaultType.Title.copy(color = Vault.TextPrimary),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(16.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(48.dp)) {
+                FactColumn("TYPE", row.classLabel)
+                FactColumn("SIZE", if (row.isDir) "—" else bytes(row.size))
+                FactColumn("MODIFIED", row.modified?.let { dateFormat.format(Date(it)) } ?: "Unknown")
+            }
+            Spacer(Modifier.height(18.dp))
+            BasicText(
+                row.path,
+                style = VaultType.Mono.copy(color = Vault.TextMuted),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ExitOverlay(choice: Int, onStay: () -> Unit, onExit: () -> Unit) {
+    Box(Modifier.fillMaxSize().background(Color(0xCC000000))) {
+        Column(
+            Modifier
+                .align(Alignment.Center)
+                .width(520.dp)
+                .background(Vault.Surface)
+                .border(1.dp, Vault.Hairline)
+                .padding(26.dp),
+        ) {
+            BasicText("Leave Vaultline?", style = VaultType.Title.copy(color = Vault.TextPrimary))
+            Spacer(Modifier.height(8.dp))
+            BasicText(
+                "You are at the top of this storage volume.",
+                style = VaultType.Body.copy(color = Vault.TextSecondary),
+            )
+            Spacer(Modifier.height(20.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                ExitChoice("Stay", selected = choice == 0, onStay)
+                ExitChoice("Exit app", selected = choice == 1, onExit)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExitChoice(label: String, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .width(180.dp)
+            .height(56.dp)
+            .clip(RoundedCornerShape(2.dp))
+            .background(if (selected) Vault.SurfaceRaised else Color.Transparent)
+            .border(
+                if (selected) 2.dp else 1.dp,
+                if (selected) Vault.Accent else Vault.Hairline,
+                RoundedCornerShape(2.dp),
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        BasicText(
+            label,
+            style = VaultType.Body.copy(color = if (selected) Vault.TextPrimary else Vault.TextSecondary),
+        )
+    }
+}
+
+private fun breadcrumb(volume: VolumeInfo?, path: String): String {
+    if (volume == null) return "Vaultline"
+    val relative = path.removePrefix(volume.path).trim('/')
+    return if (relative.isEmpty()) volume.label
+    else "${volume.label}  ›  " + relative.split('/').joinToString("  ›  ")
+}
+
+private fun classLabel(cls: String): String = when (cls) {
+    "folder" -> "Folder"
+    "image" -> "Image"
+    "video" -> "Video"
+    "audio" -> "Audio"
+    "document" -> "Document"
+    "archive" -> "Archive"
+    "apk" -> "App package"
+    "font" -> "Font"
+    else -> "File"
+}
+
+private fun bytes(value: Long): String =
+    runCatching { NativeBridge.formatBytes(value) }.getOrDefault("$value B")
+
+private fun parseStats(json: String): Map<String, StatInfo> = try {
+    val array = JSONArray(json)
+    val out = HashMap<String, StatInfo>(array.length())
+    for (i in 0 until array.length()) {
+        val o = array.getJSONObject(i)
+        // Android's org.json returns the literal "null" from optString for JSON null.
+        if (!o.has("error") || o.isNull("error")) {
+            out[o.optString("path")] = StatInfo(
+                size = o.optLong("size"),
+                modified = if (o.isNull("modified")) null else o.optLong("modified"),
+            )
+        }
+    }
+    out
+} catch (t: Throwable) {
+    emptyMap()
+}
+
+private fun parseListing(json: String?): Triple<List<FileRow>, LoadError?, Int> {
+    if (json == null) {
+        return Triple(emptyList(), LoadError("ffi", "The native core did not answer."), 0)
+    }
+    return try {
+        val obj = JSONObject(json)
+        val nativeMs = obj.optInt("took_ms", 0)
+        val code = obj.optString("error", "")
+        if (code.isNotEmpty()) {
+            return Triple(
+                emptyList(),
+                LoadError(code, obj.optString("message", "Unreadable folder.")),
+                0,
+            )
+        }
+        val array = obj.optJSONArray("entries") ?: JSONArray()
+        val parent = obj.optString("path").trimEnd('/')
+        val out = ArrayList<FileRow>(array.length())
+        for (i in 0 until array.length()) {
+            val e = array.getJSONObject(i)
+            val name = e.optString("name")
+            val cls = e.optString("class", "other")
+            out += FileRow(
+                name = name,
+                path = "$parent/$name",
+                kind = e.optString("kind"),
+                size = e.optLong("size"),
+                modified = if (e.isNull("modified")) null else e.optLong("modified"),
+                cls = cls,
+                classLabel = classLabel(cls),
+                metaLoaded = e.optBoolean("meta", false),
+            )
+        }
+        Triple(out, null, nativeMs)
+    } catch (t: Throwable) {
+        Triple(emptyList(), LoadError("parse", "The core sent a listing the shell could not read."), 0)
+    }
+}

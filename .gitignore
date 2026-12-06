@@ -1,0 +1,30 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Android / Gradle
+.gradle/
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/app/src/main/jniLibs/
+*.apk
+*.aab
+
+# Signing material stays out of the repo
+*.jks
+*.keystore
+android/app/vaultline-dev.jks
+
+# Generated test media (reproducible with the ffmpeg lines in docs/)
+recon/photo20mp.jpg
+recon/tenbit_h264.mkv
+recon/shots/*.jpg
+
+# Editor / OS
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db

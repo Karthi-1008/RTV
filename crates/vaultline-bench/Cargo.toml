@@ -1,0 +1,13 @@
+[package]
+name = "vaultline-bench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "vaultline-bench"
+path = "src/main.rs"
+
+[dependencies]
+vaultline-vfs = { path = "../vaultline-vfs" }
+vaultline-fs = { path = "../vaultline-fs" }

@@ -1,0 +1,21 @@
+[package]
+name = "vaultline-image"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+# Only the formats the decoder path actually supports today. AVIF/HEIF/RAW
+# arrive with dav1d/libheif/rawler in the dedicated phase; the shell reports
+# them as unsupported instead of pretending.
+image = { version = "0.25", default-features = false, features = [
+    "jpeg",
+    "png",
+    "gif",
+    "webp",
+    "bmp",
+    "tiff",
+] }
+# JPEG gets its own decoder because it can scale during decode (DCT scaling).
+# That is what lets a 20 MP camera JPEG open on a 1 GB TV without a 80 MB buffer.
+jpeg-decoder = "0.3"
