@@ -10,11 +10,15 @@ Kotlin shell. Built and verified against a TCL C06 (MStar MT5867, Android 11,
 - Grid and dense list modes, natural sorting, sort by name/size/date/type.
 - Custom TV focus ring, MENU actions (sort, order, layout, rescan, switch storage).
 - Real metadata (size, date, filesystem type, free space, read-only state).
-- Image viewer: Rust decode. JPEG of any resolution is decoded at a reduced DCT
-  scale (a 20 MP photo opens in ~0.9 s, a 96 MP one in ~2.5 s, instead of being
-  refused), including progressive and CMYK; PNG, GIF, WebP, BMP, TIFF, ICO, TGA
-  and PNM up to 24 MP; HEIC through the platform decoder; EXIF orientation;
-  D-pad zoom, pan, next/previous.
+- Image viewer, up to 96 MP. JPEG of any resolution opens at a reduced scale
+  (96 MP in **0.8 s**, 12 MP in **1.1 s**), including progressive and CMYK; PNG,
+  GIF, WebP, BMP, TIFF, ICO, TGA and PNM up to 24 MP; HEIC through the platform
+  decoder; **AVIF through the TV's AV1 decoder** (0.8 s); **camera RAW** (CR2,
+  NEF, ARW, DNG, ORF, RW2, …) from the JPEG preview inside the container
+  (0.4 s); EXIF orientation; D-pad zoom, pan, next/previous.
+- Files this TV genuinely cannot decode are named as such (10-bit H.264,
+  4:2:2, 4K, DTS audio), and `tools/convert-for-tv.sh` converts them to what the
+  panel plays. See `docs/COMPATIBILITY.md`.
 - Text preview for `.txt`, `.md`, `.json`, `.log`, `.csv`, `.srt`, source code and
   similar: UTF-8/UTF-16 detection, paging, binary files refused with a reason.
 - Video and audio playback through Media3 with the TV's hardware decoder, resume
@@ -72,11 +76,37 @@ Open a folder directly (used by QA and deep links):
 adb shell am start -n dev.vaultline.tv/.MainActivity --es path /storage/3410D3CE10D394E8
 ```
 
+## Compatibility
+
+Some videos and audios do not play because the TV has no decoder for that
+stream — 10-bit H.264, High 4:2:2, anything above 1080p, DTS/TrueHD audio, and
+WMV/RealMedia containers. The app explains which stream is at fault instead of
+failing silently. Re-encoding on the TV itself is impossible (it cannot decode
+the stream in the first place, and 939 MB of RAM cannot run a software 10-bit
+decoder at 1080p), so conversion runs on any machine with ffmpeg:
+
+```bash
+tools/convert-for-tv.sh movie.mkv        # -> H.264 High 8-bit 1080p + AAC
+```
+
+Measured on this unit: a 10-bit H.264 and a 4K file both play after conversion.
+Full matrix and reasoning in `docs/COMPATIBILITY.md` and
+`docs/MEDIA_MATRIX.md`.
+
 ## Tests and benchmarks
 
 ```bash
 cargo test --workspace          # host unit tests (sort, classify, errors, sizes)
 cargo clippy --workspace -- -D warnings
+```
+
+Both image decoders timed on the same file (used to choose the fast path):
+
+```bash
+adb shell am start -n dev.vaultline.tv/.MainActivity \
+  --es benchimg /sdcard/Android/data/dev.vaultline.tv/files/MediaTest/img_100mp.jpg \
+  --es token bench1
+adb logcat -d | grep "benchimg token=bench1"
 ```
 
 On-device listing benchmark (runs the real core on the TV, including FUSE/NTFS):
@@ -94,13 +124,15 @@ adb shell /data/local/tmp/vaultline-bench /sdcard/Android/data/dev.vaultline.tv/
 crates/
   vaultline-vfs/    VirtualFs trait + OS-backed implementation, mount fs type
   vaultline-fs/     classify, natural sort, listing, search, size formatting
-  vaultline-image/  bounded image decode for the viewer
+  vaultline-image/  bounded image decode, RAW preview extraction, AVIF container
   vaultline-ffi/    the only JNI surface, panic-contained
   vaultline-bench/  on-device benchmark binary
 android/app/        Kotlin shell: Activity, storage, Media3, Compose UI
-docs/               device report, ADRs
+                    (AvifStill.kt drives the platform AV1 decoder)
+docs/               device report, ADRs, MEDIA_MATRIX, COMPATIBILITY
 recon/              raw device dumps and TV screenshots
-tools/              build.sh, run.sh
+tools/              build.sh, run.sh, convert-for-tv.sh, matrix.sh,
+                    make_images.py, make_raw.py
 ```
 
 ## Licensing

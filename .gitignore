@@ -31,3 +31,6 @@ recon/text/
 *.iml
 .DS_Store
 Thumbs.db
+
+# Generated RAW fixtures (tools/make_raw.py)
+recon/raw/

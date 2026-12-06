@@ -26,6 +26,15 @@ object NativeBridge {
     /** Packed [w][h][RGBA] on success; [0][0][message] on failure. */
     external fun decodeImage(path: String, maxDim: Int): ByteArray?
 
+    /** AVIF still: [w][h][bit depth][AV1 OBU bytes], or [0][0][0][message]. */
+    external fun avifStill(path: String): ByteArray?
+
+    /** RAW preview: [w][h][EXIF orientation][JPEG bytes], or [0][0][0][message]. */
+    external fun rawPreview(path: String): ByteArray?
+
+    /** EXIF orientation 1–8 without decoding pixels; 1 when absent. */
+    external fun imageOrientation(path: String): Int
+
     /** True when this filename opens in the text viewer; list lives in Rust. */
     external fun isTextName(name: String): Boolean
 

@@ -21,6 +21,10 @@ Updated 2026-12-06. Target device: TCL C06, MStar MT5867, Android 11, 720p, 1 GB
 | HEIC opens through the platform decoder when Rust has none | 1440×960 in 621 ms, `v16_heic.jpg` |
 | 10-bit HEVC and 40 Mbps H.264 play | `v16_hevc10.jpg`, `v16_40mbps.jpg` |
 | 41-file codec/profile/bitrate matrix measured on device | `docs/MEDIA_MATRIX.md`, raw `recon/matrix.txt` |
+| AVIF opens through the TV's AV1 decoder | 656×369 in 773–855 ms (`recon/shots/avifx.png`) |
+| Camera RAW opens from its embedded preview | CR2 4000×3000 preview → 960×1280 in 376 ms; NEF 567 ms; RAW without preview fails in 32 ms with a typed message |
+| Big JPEG decode 3× faster | 96 MP 2528 → **817 ms**, 12 MP 1958 → **1057 ms** (`--es benchimg` comparison) |
+| Converted 10-bit H.264 and 4K files play | `tools/convert-for-tv.sh` → `avc1.640029` 1080p, `play ready` on both |
 | Video playback: 7.4 GB MKV from NTFS, hardware decode, chrome auto-hide | `v7_playing.png` |
 | All-files permission onboarding with adb fallback copy | code path + `appops` grant verified |
 
@@ -71,7 +75,7 @@ Other measured facts:
 | P0 Recon + hello-world on TV | **Done** |
 | P1 Foundations (workspace, FFI, build, design tokens) | **Done**, ADR-001 spike still open |
 | P2 Browse (internal + OS-mounted USB, sort, views, focus, text preview) | **Partial** — browsing and text preview work; search UI, watchers and index not built |
-| P3 Images | **Partial** — viewer + Rust decode: any-resolution JPEG via DCT scaling, EXIF orientation, PNG/GIF/WebP/BMP/ICO/TGA/PNM/DDS/HDR/EXR/QOI up to 24 MP whole-decode, plus HEIC through the platform decoder; no thumbnails, no cache, no AVIF/JXL/RAW/SVG |
+| P3 Images | **Partial** — viewer + decode: any-resolution JPEG (scaled, platform fast path ≥ 8 MP), EXIF orientation, PNG/GIF/WebP/BMP/ICO/TGA/PNM/DDS/HDR/EXR/QOI up to 24 MP whole-decode, HEIC through the platform decoder, AVIF through the platform AV1 decoder, RAW through its embedded preview; no thumbnails, no cache, no JXL/JP2/SVG |
 | P4 Video | **Partial** — Media3 hardware playback with decoder fallback, resume, seek, sidecar subtitles, codec-specific failure messages, 41-file measured matrix; HEVC Main10/AV1/VP9/MPEG-2/AVI verified; H.264 10-bit and 4:2:2 are hardware gaps; no HDR verification |
 | P5 Raw USB (Tier 2) | **Not started** — NTFS is read through the kernel's read-only mount |
 | P6 File operations | **Not started** |
@@ -80,8 +84,11 @@ Other measured facts:
 ## Explicit gaps (do not assume these work)
 
 - Thumbnails, blurhash placeholders, on-disk thumbnail cache, video keyframe thumbs.
-- AVIF, JPEG XL, JPEG 2000, SVG, DNG/CR2/NEF/ARW and other RAW. HEIC works
-  through the Android platform decoder, not Rust.
+- JPEG XL, JPEG 2000, SVG. HEIC works through the Android platform decoder,
+  and AVIF through the platform AV1 decoder, not Rust.
+- RAW is shown from its embedded camera JPEG (what the camera LCD shows). Full
+  demosaic, highlight recovery and colour matrices would need a `rawler`-class
+  pipeline and far more RAM than this device has.
 - HDR10/HLG signalling and tone mapping; Dolby Vision and HDR10+ are absent on
   this panel (HWC reports `dv=false`, `hdr10plus=false`).
 - DTS/TrueHD/Atmos: no decoder on this TV. Measured: the video track still plays

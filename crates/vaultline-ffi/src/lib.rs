@@ -384,6 +384,118 @@ pub extern "system" fn Java_dev_vaultline_core_NativeBridge_decodeImage<'l>(
     }
 }
 
+/// AVIF still image, packed as
+///   [u32 LE width][u32 LE height][u32 LE bit depth][AV1 OBU bytes]
+/// The shell decodes the AV1 bitstream with the platform's `video/av01`
+/// decoder: Android 11 has no AVIF still-image decoder, and no pure-Rust AV1
+/// decoder builds for 32-bit ARM. On failure width is 0 and the rest is text.
+#[no_mangle]
+pub extern "system" fn Java_dev_vaultline_core_NativeBridge_avifStill<'l>(
+    mut env: JNIEnv<'l>,
+    _this: JObject<'l>,
+    path: JString<'l>,
+) -> jni::sys::jbyteArray {
+    let Some(path) = read_java_string(&mut env, &path) else {
+        return std::ptr::null_mut();
+    };
+
+    let packed = catch_unwind(AssertUnwindSafe(move || {
+        let mut out: Vec<u8>;
+        match vaultline_image::avif_still(Path::new(&path)) {
+            Ok(still) => {
+                out = Vec::with_capacity(12 + still.obu.len());
+                out.extend_from_slice(&still.width.to_le_bytes());
+                out.extend_from_slice(&still.height.to_le_bytes());
+                out.extend_from_slice(&u32::from(still.bit_depth).to_le_bytes());
+                out.extend_from_slice(&still.obu);
+            }
+            Err(error) => {
+                let message = error.to_string();
+                out = Vec::with_capacity(12 + message.len());
+                out.extend_from_slice(&0u32.to_le_bytes());
+                out.extend_from_slice(&0u32.to_le_bytes());
+                out.extend_from_slice(&0u32.to_le_bytes());
+                out.extend_from_slice(message.as_bytes());
+            }
+        }
+        out
+    }))
+    .unwrap_or_else(|_| {
+        let mut out = vec![0u8; 12];
+        out.extend_from_slice(b"native panic while reading the AVIF container");
+        out
+    });
+
+    match env.byte_array_from_slice(&packed) {
+        Ok(array) => array.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+/// The JPEG preview embedded in a RAW file, packed as
+///   [u32 LE width][u32 LE height][u32 LE orientation][JPEG bytes]
+/// The shell decodes those bytes with the platform decoder, which is several
+/// times faster than the scalar Rust JPEG path on this TV.
+#[no_mangle]
+pub extern "system" fn Java_dev_vaultline_core_NativeBridge_rawPreview<'l>(
+    mut env: JNIEnv<'l>,
+    _this: JObject<'l>,
+    path: JString<'l>,
+) -> jni::sys::jbyteArray {
+    let Some(path) = read_java_string(&mut env, &path) else {
+        return std::ptr::null_mut();
+    };
+
+    let packed = catch_unwind(AssertUnwindSafe(move || {
+        let mut out: Vec<u8>;
+        match vaultline_image::raw_preview(Path::new(&path)) {
+            Ok(preview) => {
+                out = Vec::with_capacity(12 + preview.jpeg.len());
+                out.extend_from_slice(&preview.width.to_le_bytes());
+                out.extend_from_slice(&preview.height.to_le_bytes());
+                out.extend_from_slice(&preview.orientation.to_le_bytes());
+                out.extend_from_slice(&preview.jpeg);
+            }
+            Err(error) => {
+                let message = error.to_string();
+                out = Vec::with_capacity(12 + message.len());
+                out.extend_from_slice(&0u32.to_le_bytes());
+                out.extend_from_slice(&0u32.to_le_bytes());
+                out.extend_from_slice(&0u32.to_le_bytes());
+                out.extend_from_slice(message.as_bytes());
+            }
+        }
+        out
+    }))
+    .unwrap_or_else(|_| {
+        let mut out = vec![0u8; 12];
+        out.extend_from_slice(b"native panic while reading the RAW preview");
+        out
+    });
+
+    match env.byte_array_from_slice(&packed) {
+        Ok(array) => array.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+/// EXIF orientation (1–8) of a JPEG/RAW file, without decoding pixels.
+#[no_mangle]
+pub extern "system" fn Java_dev_vaultline_core_NativeBridge_imageOrientation<'l>(
+    mut env: JNIEnv<'l>,
+    _this: JObject<'l>,
+    path: JString<'l>,
+) -> jni::sys::jint {
+    let Some(path) = read_java_string(&mut env, &path) else {
+        return 1;
+    };
+    catch_unwind(AssertUnwindSafe(move || {
+        vaultline_image::orientation_of(Path::new(&path))
+    }))
+    .map(|orientation| orientation as jni::sys::jint)
+    .unwrap_or(1)
+}
+
 fn clamp_limit(limit: i32) -> usize {
     // Never let the shell ask for an unbounded result set.
     limit.clamp(1, 5_000) as usize

@@ -2,6 +2,7 @@ package dev.vaultline.tv.ui
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -42,6 +43,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.vaultline.core.NativeBridge
+import dev.vaultline.tv.core.AvifStill
 import dev.vaultline.tv.data.FileRow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -84,14 +86,7 @@ fun ImageViewer(
         panY = 0f
         val started = android.os.SystemClock.elapsedRealtime()
         val result = withContext(Dispatchers.IO) {
-            runCatching { decodePacked(target.path, VIEWER_MAX_DIM) }
-                .recoverCatching { nativeFailure ->
-                    // HEIC/HEIF (and AVIF on newer platforms) are not in the Rust
-                    // decoder set, but the OS has had a hardware HEIF decoder
-                    // since Android 9. Use it rather than refusing the file.
-                    decodeOnPlatform(target.path, VIEWER_MAX_DIM)
-                        ?: throw nativeFailure
-                }
+            runCatching { decodeAny(target.path, VIEWER_MAX_DIM) }
         }
         val elapsed = android.os.SystemClock.elapsedRealtime() - started
         result
@@ -281,31 +276,167 @@ private fun FactRow(label: String, value: String) {
 }
 
 /**
- * The Rust decoder returns [u32 LE width][u32 LE height][RGBA]. A zero width
- * means the rest of the buffer is a human-readable error message.
+ * Big JPEGs are decoded by the platform on this SoC. Skia's JPEG path is
+ * NEON-optimised libjpeg-turbo with scaled IDCT, and the Rust crates are pure
+ * scalar Rust: on a 96 MP photo the platform path is several times faster
+ * (measured, see docs/MEDIA_MATRIX.md). Small JPEGs and every other format
+ * stay on the Rust decoder, which also carries EXIF and scaling behaviour.
  */
+private const val PLATFORM_JPEG_MIN_MEGAPIXELS = 8L
+
+/** Formats with no Rust decoder that the Android platform can still open. */
+private val PLATFORM_ONLY_EXT = setOf("heic", "heif")
+
+private fun decodeAny(path: String, maxDim: Int): Bitmap {
+    val extension = path.substringAfterLast('.', "").lowercase()
+    return when {
+        extension == "avif" -> AvifStill.decode(path, maxDim)
+            ?: decodeOnPlatform(path, maxDim)
+            ?: throw IllegalStateException(
+                AvifStill.lastError ?: "This AVIF could not be decoded on this TV."
+            )
+        extension in PLATFORM_ONLY_EXT -> decodeOnPlatform(path, maxDim)
+            ?: throw IllegalStateException(
+                "This TV's ${extension.uppercase()} decoder rejected this file."
+            )
+        extension in RAW_EXT -> decodeRaw(path, maxDim)
+        extension in JPEG_EXT -> decodeJpeg(path, maxDim)
+        else -> decodePacked(path, maxDim)
+    }
+}
+
+private val JPEG_EXT = setOf("jpg", "jpeg", "jpe")
+
+/** Camera RAW containers, mirroring `RAW_EXT` in `vaultline-image`. */
+private val RAW_EXT = setOf(
+    "dng", "cr2", "cr3", "nef", "nrw", "arw", "srf", "sr2", "raf", "orf", "rw2", "pef", "srw",
+    "3fr", "erf", "kdc", "mrw", "x3f", "iiq",
+)
+
 /**
- * Platform decoder fallback, used only for formats the Rust core does not
- * implement (HEIC/HEIF, and AVIF where the OS supports it). Samples down while
- * decoding so a 12 MP HEIC does not allocate a full-size bitmap on a 1 GB TV.
+ * RAW files are shown from their embedded camera JPEG: Rust finds and extracts
+ * it, the platform decoder renders it. Same picture a camera LCD shows, without
+ * a demosaic pipeline that would need hundreds of MB.
+ */
+private fun decodeRaw(path: String, maxDim: Int): Bitmap {
+    val packed = NativeBridge.rawPreview(path)
+        ?: throw IllegalStateException("The RAW preview could not be read.")
+    if (packed.size < 13) throw IllegalStateException("The RAW container returned no preview.")
+
+    val header = ByteBuffer.wrap(packed, 0, 12).order(ByteOrder.LITTLE_ENDIAN)
+    val width = header.int
+    val height = header.int
+    val orientation = header.int
+    if (width <= 0 || height <= 0) throw IllegalStateException(String(packed, 12, packed.size - 12))
+
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(packed, 12, packed.size - 12, bounds)
+    val sample = sampleSizeFor(bounds.outWidth, bounds.outHeight, maxDim)
+    val bitmap = runCatching {
+        BitmapFactory.decodeByteArray(
+            packed,
+            12,
+            packed.size - 12,
+            BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            },
+        )
+    }.getOrNull() ?: return decodePacked(path, maxDim)
+    return orient(bitmap, orientation, maxDim)
+}
+
+private fun decodeJpeg(path: String, maxDim: Int): Bitmap {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(path, bounds)
+    val megapixels = if (bounds.outWidth > 0) {
+        bounds.outWidth.toLong() * bounds.outHeight / 1_000_000L
+    } else {
+        0L
+    }
+    if (megapixels >= PLATFORM_JPEG_MIN_MEGAPIXELS) {
+        decodeJpegOnPlatform(path, maxDim, bounds)?.let { return it }
+    }
+    return decodePacked(path, maxDim)
+}
+
+/**
+ * Platform decoder fallback. Samples down while decoding so a 12 MP HEIC does
+ * not allocate a full-size bitmap on a 1 GB TV.
  */
 private fun decodeOnPlatform(path: String, maxDim: Int): Bitmap? {
-    val extension = path.substringAfterLast('.', "").lowercase()
-    if (extension !in setOf("heic", "heif", "avif")) return null
-
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeFile(path, bounds)
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
 
-    var sample = 1
-    while (bounds.outWidth / (sample * 2) >= maxDim && bounds.outHeight / (sample * 2) >= maxDim) {
-        sample *= 2
-    }
+    val sample = sampleSizeFor(bounds.outWidth, bounds.outHeight, maxDim)
     val options = BitmapFactory.Options().apply {
         inSampleSize = sample
         inPreferredConfig = Bitmap.Config.ARGB_8888
     }
     return runCatching { BitmapFactory.decodeFile(path, options) }.getOrNull()
+}
+
+private fun decodeJpegOnPlatform(
+    path: String,
+    maxDim: Int,
+    bounds: BitmapFactory.Options,
+): Bitmap? {
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    val sample = sampleSizeFor(bounds.outWidth, bounds.outHeight, maxDim)
+    val bitmap = runCatching {
+        BitmapFactory.decodeFile(
+            path,
+            BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            },
+        )
+    }.getOrNull() ?: return null
+    // BitmapFactory ignores EXIF; Rust reads the orientation without decoding.
+    return orient(bitmap, NativeBridge.imageOrientation(path), maxDim)
+}
+
+/**
+ * Largest power-of-two subsample that still covers [maxDim] on the long edge.
+ * Android requires both edges to stay >= the requested size, but the panel only
+ * constrains the long edge, and sampling more keeps a 96 MP JPEG off the heap.
+ */
+private fun sampleSizeFor(width: Int, height: Int, maxDim: Int): Int {
+    if (width <= 0 || height <= 0) return 1
+    val longest = maxOf(width, height)
+    var sample = 1
+    while (longest / (sample * 2) >= maxDim) {
+        sample *= 2
+    }
+    return sample
+}
+
+private fun orient(source: Bitmap, orientation: Int, maxDim: Int): Bitmap {
+    val matrix = Matrix()
+    when (orientation) {
+        2 -> matrix.setScale(-1f, 1f)
+        3 -> matrix.setRotate(180f)
+        4 -> matrix.setScale(1f, -1f)
+        5 -> {
+            matrix.setRotate(90f)
+            matrix.postScale(-1f, 1f)
+        }
+        6 -> matrix.setRotate(90f)
+        7 -> {
+            matrix.setRotate(-90f)
+            matrix.postScale(-1f, 1f)
+        }
+        8 -> matrix.setRotate(-90f)
+    }
+    val longest = maxOf(source.width, source.height)
+    val scale = if (longest > maxDim) maxDim.toFloat() / longest else 1f
+    matrix.postScale(scale, scale)
+    if (matrix.isIdentity) return source
+
+    val result = Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+    if (result !== source) source.recycle()
+    return result
 }
 
 private fun decodePacked(path: String, maxDim: Int): Bitmap {

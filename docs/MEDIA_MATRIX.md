@@ -64,7 +64,10 @@ ffmpeg -i in.mkv -c:v libx264 -profile:v high -pix_fmt yuv420p -crf 18 -c:a copy
 | `pil_phone_12mp.jpg` | JPEG 3024×4032 progressive | **OK**, 960×1280, 1958 ms |
 | `img_100mp.jpg` | JPEG **12000×8000 (96 MP)** | **OK**, 1280×853, 2528 ms — DCT scaling, no refusal |
 | `heic_sample.heic` | **HEIC/HEIF** (HEVC still) | **OK**, 1440×960, 621 ms, platform decoder |
-| `avif_sample.avif` | **AVIF** | **REJECTED** — no AVIF decoder in Android 11 or this Rust build |
+| `avif_sample.avif` | **AVIF** | **OK**, 656×369, 773–855 ms — Rust parses the container, `c2.android.av1.decoder` decodes the still |
+| `camera_preview.cr2` | **RAW** with 4000×3000 JPEG preview | **OK**, 960×1280 (IFD0 orientation 6), 376 ms |
+| `camera_preview.nef` | **RAW** with 1600×1200 JPEG preview | **OK**, 960×1280, 567 ms |
+| `no_preview.dng` | RAW with no preview | **REJECTED** with a plain message in 32 ms |
 | `img_16bit.png` | PNG 16-bit/channel | **OK**, 1025 ms |
 | `img_interlaced.png` | PNG interlaced | **OK**, 1053 ms |
 | `pil_alpha.png` | PNG with alpha | **OK** |
@@ -80,9 +83,32 @@ ffmpeg -i in.mkv -c:v libx264 -profile:v high -pix_fmt yuv420p -crf 18 -c:a copy
 | `pil_16bit.tiff` | TIFF 16-bit | **OK** |
 | `img.tiff` (ffmpeg) | TIFF, unusual pixel layout | **REJECTED** with a plain message — the TIFF decoder rejects this sub-format |
 
-JPEG is decoded at a reduced DCT scale, so resolution is not a limit (96 MP
+JPEG is decoded at a reduced scale, so resolution is not a limit (96 MP
 works); the 24 MP ceiling applies only to formats that must be decoded whole
 (PNG/WebP/BMP/TIFF/GIF) because 35 MP RGBA would be ~140 MB on a 939 MB TV.
+
+### Decode speed, and which decoder does the work
+
+Both decoders were timed on the same file on the TV (`--es benchimg`):
+
+| File | Rust (scalar) | Platform (NEON libjpeg-turbo) | Used by the viewer |
+|---|---|---|---|
+| `img_100mp.jpg` 12000×8000 (96 MP) | 2606 ms | **770 ms** (sample 4) | platform, 817 ms → 1280×853 |
+| `pil_phone_12mp.jpg` 3024×4032 | 1876 ms | **427 ms** (sample 2) | platform, 1057 ms → 960×1280 |
+
+So a big JPEG is **3× faster than before** (2528 ms → 817 ms at 96 MP,
+1958 ms → 1057 ms at 12 MP). The platform path is used for JPEGs of 8 MP and
+above; everything else — and every fallback — stays in Rust, which is also the
+only path for PNG/WebP/TIFF/AVIF-container/RAW-preview work.
+
+RAW previews take the same route: Rust finds and extracts the embedded JPEG
+(4000×3000 preview, `raw_preview`), the platform decoder renders it — 1209 ms
+through the scalar Rust decoder, **376 ms** through the platform one.
+
+AVIF is decoded by the TV's AV1 decoder (`c2.android.av1.decoder`), fed by the
+Rust container parser. Android 11 has no still-image AVIF decoder, and no
+pure-Rust AV1 decoder builds for 32-bit ARM (rav1d needs nightly on `arm`), so
+this hybrid is the only path that works on this unit.
 
 ## Text
 

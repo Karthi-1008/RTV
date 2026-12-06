@@ -5,9 +5,10 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-# Only the formats the decoder path actually supports today. AVIF/HEIF/RAW
-# arrive with dav1d/libheif/rawler in the dedicated phase; the shell reports
-# them as unsupported instead of pretending.
+# Only the formats the decoder path actually supports today. AVIF is split:
+# `avif-parse` (pure Rust) reads the container and hands the AV1 bitstream to the
+# TV's AV1 decoder, because Android 11 has no AVIF still-image decoder and no
+# pure-Rust AV1 decoder builds for 32-bit ARM.
 image = { version = "0.25", default-features = false, features = [
     "jpeg",
     "png",
@@ -26,3 +27,4 @@ image = { version = "0.25", default-features = false, features = [
 # JPEG gets its own decoder because it can scale during decode (DCT scaling).
 # That is what lets a 20 MP camera JPEG open on a 1 GB TV without a 80 MB buffer.
 jpeg-decoder = "0.3"
+avif-parse = "2.1"
