@@ -473,7 +473,9 @@ private fun explainPlayback(error: PlaybackException, fileName: String): String 
         avcProfile == 110 ->
             "This is 10-bit H.264 (High 10). The TV's H.264 decoder is 8-bit only, so this file cannot play as-is. Re-encode to 8-bit H.264 or HEVC."
         avcProfile != null && avcProfile >= 122 ->
-            "This H.264 profile (High ${avcProfile}) is outside the TV's 8-bit decoder."
+            "This is ${if (avcProfile == 122) "High 4:2:2 10-bit" else "High 4:4:4"} H.264 (profile ${avcProfile}), " +
+                "which this TV's hardware decoder cannot open. " +
+                "Convert it on a computer: tools/convert-for-tv.sh \"$fileName\" (gives an 8-bit 1080p .tv.mp4 that plays)."
         hevcMain10 ->
             "This is 10-bit HEVC, which this TV's decoder rejected. An 8-bit release will play."
         tenBit && codec?.startsWith("avc") == true ->

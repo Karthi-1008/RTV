@@ -39,6 +39,25 @@ tools/convert-for-tv.sh movie.mkv          # -> movie.tv.mp4
 tools/convert-for-tv.sh movie.mkv out.mp4  # explicit output
 ```
 
+### The "H.264 profile (High 122)" error
+
+`avc1.7A002A` means H.264 profile 122 (0x7A) = **High 4:2:2**, level 4.2.
+`10bit Luma, 10bit Chroma` in the log line confirms 10-bit. This is typical
+camera/broadcast output (Sony XAVC, Canon, Panasonic, ProRes-class intra
+H.264). The TV's decoder reports `NO_EXCEEDS_CAPABILITIES`, so the file cannot
+play as it is. Software decoding in the app was ruled out: 1080p50 4:2:2 10-bit
+at 50–150 Mbps is several times beyond one 1.2 GHz ARMv7 core. Fix:
+
+```bash
+tools/convert-for-tv.sh clip.mxf            # one file
+tools/convert-for-tv.sh /path/to/folder     # whole folder
+HW=1 tools/convert-for-tv.sh clip.mxf       # use GPU encoder if present
+PRESET=fast CRF=21 tools/convert-for-tv.sh long_file.mkv
+```
+
+Verified (1080p50 High 4:2:2 10-bit input): output is H.264 High, yuv420p,
+1920×1080, 50 fps, BT.709 tags kept, AAC stereo.
+
 It produces **H.264 High, 8-bit 4:2:0, at most 1920×1080, AAC stereo**, which is
 the intersection of everything this TV plays. Verified on the unit:
 
@@ -67,8 +86,11 @@ TIFF, BMP, ICO, TGA, PNM, DDS, HDR, EXR, QOI, text) and for all fallbacks.
 
 ## Previews: who decodes and who encodes
 
-The grid and the list show a 320 px preview for every photo and video. The
-pipeline is deliberately Rust-first, with two measured exceptions.
+The grid and the list show a 320 px preview for the formats measured fast on
+this TV (JPEG/PNG/GIF/WebP/BMP, HEIC/HEIF, RAW, video up to 1080p); the slow or
+impossible ones keep a class glyph and cost nothing. `MediaFormats` is the one
+routing table for previews and the viewer. The pipeline is Rust-first, with two
+measured exceptions.
 
 | Step | Owner | Why |
 |---|---|---|
@@ -79,31 +101,30 @@ pipeline is deliberately Rust-first, with two measured exceptions.
 | Video frames | platform hardware decoder (`MediaMetadataRetriever`) | there is no software H.264/HEVC/AV1 decoder on this SoC that runs at any useful speed; the pixels are still encoded to JPEG by Rust |
 | AVIF | Rust parses the container, the TV's AV1 decoder renders it | Android 11 has no AVIF still decoder |
 
-Caching is two layers: an in-memory bitmap LRU (14 MB) and one JPEG per file
+Caching is two layers: an in-memory bitmap LRU (10 MB) and one JPEG per file
 under `cacheDir/thumbs` (capped at 192 MB, trimmed oldest-first). A warm
-scroll-back is 1–2 ms per tile.
+scroll-back is 1–2 ms per tile. A file that produces no frame is remembered in
+memory and as a zero-byte `<key>.none` marker, so it also answers in 1–2 ms on
+the next visit, even after a restart.
 
 ### Measured on the TV (cold cache, 320 px)
 
 ```
-img_anim.gif         79 ms   rust
-img_lossy.webp      211 ms   rust
-h264_high_8mbps     262 ms   platform (video frame)
-heic_sample.heic    289 ms   platform decode -> rust encode
-camera_preview.cr2  328 ms   rust (embedded JPEG preview)
-hevc_main10_1080p   341 ms   platform (video frame)
-img_100mp.jpg       443 ms   platform decode -> rust encode   (was 1962 ms)
-pil_phone_12mp.jpg  448 ms   platform decode -> rust encode   (was 611 ms)
-av1_720p.mp4       1159 ms   platform (software AV1 decoder)
-avif_sample.avif   1187 ms   platform AV1 still decoder
+img_100mp.jpg        443 ms   platform decode -> rust encode   (was 1962 ms)
+pil_phone_12mp.jpg   448 ms   platform decode -> rust encode   (was 611 ms)
+camera_preview.cr2   442 ms   rust (embedded JPEG preview)
+gif / webp / png     116-208 ms rust
+h264_high_8mbps     299-402 ms platform (video frame)
+hevc_main10_1080p   346 ms   platform (video frame)
+h264_4k_25mbps        —      skipped: frame would decode at 4K (was 2850 ms)
+av1_720p.mp4          —      skipped after a 296 ms track probe (AV1 is ~1.2 s/frame)
+avif_sample.avif      —      no preview: AVIF is ~1.2 s (the viewer still opens it)
+sample.tiff           —      no preview: no TIFF decoder
 mpeg4_asp.avi         —      extractor returns no frame: glyph placeholder
 ```
 
-The same 12 files in the second pass: **1–2 ms each** (memory LRU).
-
-Two files stay above one second, both only on their first appearance: a 720p
-AV1 video frame (software decoder) and an AVIF still. Both are then served from
-the disk cache.
+The same files in the second pass: **1–2 ms each** (memory LRU, or the
+remembered no-preview answer).
 
 ### What is still slow, and why not "just decode in Rust"
 

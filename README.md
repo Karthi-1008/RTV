@@ -97,19 +97,32 @@ adb shell am start -n dev.vaultline.tv/.MainActivity --es path /storage/3410D3CE
 
 ## Compatibility
 
-Some videos and audios do not play because the TV has no decoder for that
-stream — 10-bit H.264, High 4:2:2, anything above 1080p, DTS/TrueHD audio, and
-WMV/RealMedia containers. The app explains which stream is at fault instead of
-failing silently. Re-encoding on the TV itself is impossible (it cannot decode
-the stream in the first place, and 939 MB of RAM cannot run a software 10-bit
-decoder at 1080p), so conversion runs on any machine with ffmpeg:
+Some videos and audio do not play because the TV has no decoder for that
+stream: 10-bit H.264 (High 10), **High 4:2:2 ("High 122")**, anything above
+1080p, DTS/TrueHD audio, and WMV/RealMedia containers. The app names the stream
+at fault and, for High 4:2:2/4:4:4, prints the conversion command to run.
+
+Playing them on the TV itself is not possible. The hardware decoder is 8-bit
+4:2:0 only, and a software decoder cannot keep up on one ARMv7 core with 939 MB
+of RAM (1080p50 4:2:2 10-bit is typically 50-150 Mbps). Conversion therefore
+runs on any machine with ffmpeg (PC, Mac, Linux, Termux):
 
 ```bash
-tools/convert-for-tv.sh movie.mkv        # -> H.264 High 8-bit 1080p + AAC
+tools/convert-for-tv.sh movie.mkv           # -> movie.tv.mp4
+tools/convert-for-tv.sh movie.mkv out.mp4   # explicit output name
+tools/convert-for-tv.sh /path/to/folder     # every video in the folder
+HW=1 tools/convert-for-tv.sh clip.mxf       # GPU encoder if available (faster)
+PRESET=fast CRF=21 tools/convert-for-tv.sh long.mkv   # speed/quality knobs
 ```
 
-Measured on this unit: a 10-bit H.264 and a 4K file both play after conversion.
-Full matrix and reasoning in `docs/COMPATIBILITY.md` and
+Output is **H.264 High, 8-bit 4:2:0, at most 1920x1080, original frame rate
+kept, BT.709 colour tags kept, AAC stereo**, with the index at the front of the
+MP4. Already-converted `*.tv.mp4` files are skipped, and existing outputs are
+never overwritten. Copy the result to the TV or USB stick and open it as usual.
+
+Verified: a 1080p50 High 4:2:2 10-bit file converts to High / yuv420p /
+1920x1080 / 50 fps. 10-bit H.264 and 4K files were verified playing on the TV
+after conversion. Full reasoning in `docs/COMPATIBILITY.md`, measured matrix in
 `docs/MEDIA_MATRIX.md`.
 
 ## Tests and benchmarks
