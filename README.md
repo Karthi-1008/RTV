@@ -11,11 +11,19 @@ Kotlin shell. Built and verified against a TCL C06 (MStar MT5867, Android 11,
 - Custom TV focus ring and an on-screen **D-pad action bar** (UP, SORT, ORDER,
   LAYOUT, RESCAN, SETTINGS). The remote's MENU key is optional: every action is
   reachable with arrows and OK, because many TV remotes never send KEYCODE_MENU.
-- **Thumbnails** for photos and videos in both grid and list, decoded and
-  JPEG-encoded in Rust, cached in memory and on disk. Measured cold on the TV:
-  GIF 79 ms, WebP 211 ms, HEIC 289 ms, RAW (CR2) 328 ms, H.264 frame 262 ms,
-  HEVC frame 341 ms, 12 MP JPEG 448 ms, 96 MP JPEG 443 ms. Scrolling back over a
-  preview costs 1–2 ms (memory LRU).
+- **Thumbnails** in both grid and list, but only for formats this TV previews
+  quickly: JPEG, PNG, GIF, WebP, BMP, HEIC/HEIF, camera RAW, and MP4/M4V/MOV/
+  MKV/WebM/TS/FLV/WMV up to 1080p. AVIF, TIFF, AVI, MPG, MXF, AV1 video and 4K
+  frames keep their class glyph instead, because each of those costs a second or
+  more per cell on this SoC. `MediaFormats` is the single table that decides,
+  for the grid, the list and the viewer alike (including the 8 MP switch to the
+  platform JPEG decoder). Pixels come from Rust (the TV's hardware decoder for
+  video) and are cached in memory and on disk; measured cold: JPEG 110 ms, PNG
+  120 ms, WebP 116 ms, GIF 208 ms, RAW (CR2 442 ms, NEF 145 ms), H.264 frame
+  299–402 ms, HEVC 346 ms, 96 MP JPEG 443 ms. A file that produces no preview is
+  remembered (a zero-byte marker in the cache), so it answers in 1–2 ms next
+  time instead of paying the decode again; scrolling back over a real preview
+  also costs 1–2 ms (memory LRU).
 - **Settings page**: layout, sort, order, thumbnails on/off, photo detail
   (960/1280/1600 px), fast JPEG path, thumbnail quality, video resume, timing
   strip, thumbnail-cache size and clear, reset. Values apply immediately and

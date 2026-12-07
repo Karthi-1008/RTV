@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.os.SystemClock
 import android.util.Log
@@ -11,6 +13,8 @@ import android.util.LruCache
 import dev.vaultline.core.NativeBridge
 import java.io.File
 import java.security.MessageDigest
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
@@ -25,26 +29,34 @@ import kotlinx.coroutines.withContext
  *  1. **Memory** — an LRU of decoded bitmaps, so scrolling back is instant.
  *  2. **Disk** — one small JPEG per file, under `cacheDir/thumbs`. The bytes are
  *     produced by the Rust encoder, so a warm start never decodes a photo.
- *  3. **Produce** — Rust decodes + scales + encodes in a single JNI call for
- *     every format it owns. Video frames are the one case the platform has to
- *     hand over pixels (its hardware decoder is the only video decoder on this
- *     TV); those pixels are still encoded to JPEG by Rust so the cache stays
- *     uniform.
+ *  3. **Produce** — [MediaFormats] decides the route. Rust decodes + scales +
+ *     encodes in a single JNI call for every format it owns. Video frames are
+ *     the one case the platform has to hand over pixels (its hardware decoder
+ *     is the only video decoder on this TV); those pixels are still encoded to
+ *     JPEG by Rust so the cache stays uniform.
+ *
+ * A file that produces no preview is remembered — in memory and as a zero-byte
+ * `<key>.none` marker next to the JPEGs — so scrolling past a broken or
+ * unsupported file never pays for it twice, even across restarts.
  *
  * Concurrency is capped at two: on a 1.2 GHz ARMv7 core more workers just make
  * the visible cells finish later. Compose cancels the coroutine when a cell
  * scrolls away, which is what keeps a fast flick through a folder cheap.
  */
 object ThumbnailStore {
-    private const val MEMORY_BYTES = 14 * 1024 * 1024
+    /**
+     * Measured on the TV: with 14 MB the PSS after scrolling a photo folder
+     * reached 81 MB and the process had already started swapping. 10 MB still
+     * holds ~33 previews (a 320 px thumbnail is ~300 KB), which is more than
+     * a screenful in either layout.
+     */
+    private const val MEMORY_BYTES = 10 * 1024 * 1024
     private const val DISK_LIMIT_BYTES = 192L * 1024 * 1024
     private const val MIN_CACHE_ENTRY_BYTES = 512L
     private const val INTERACTIVE_WAIT_MS = 8_000
 
-    /** Mirrors the viewer's rule: the platform JPEG path wins above 8 MP. */
-    private const val PLATFORM_JPEG_MIN_MEGAPIXELS = 8L
-
-    private val JPEG_EXT = setOf("jpg", "jpeg", "jpe")
+    /** Keys (path+size+mtime) known to have no usable preview on this TV. */
+    private val failed: MutableSet<String> = Collections.newSetFromMap(ConcurrentHashMap())
 
     private val memory = object : LruCache<String, Bitmap>(MEMORY_BYTES) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
@@ -87,7 +99,13 @@ object ThumbnailStore {
         val target = File(context.cacheDir, "thumbs")
         runCatching { target.mkdirs() }
         dir = target
-        Thread({ trimDisk(target) }, "vaultline-thumbs-trim").apply {
+        Thread({
+            trimDisk(target)
+            // Load the "no preview" markers so a restart does not retry them.
+            target.listFiles()
+                ?.filter { it.name.endsWith(".none") }
+                ?.forEach { failed.add(it.name.removeSuffix(".none")) }
+        }, "vaultline-thumbs-trim").apply {
             isDaemon = true
             start()
         }
@@ -97,7 +115,21 @@ object ThumbnailStore {
     fun cached(path: String): Bitmap? = memory.get(cacheKey(path))
 
     suspend fun load(path: String, cls: String, width: Int, quality: Int): Bitmap? {
+        // Formats with no preview route are answered without touching the CPU
+        // and are not remembered: the route itself already says "no preview".
+        if (MediaFormats.thumbnailRoute(path, cls) == null) {
+            lastSource = "none"
+            lastMs = 0
+            return null
+        }
+
         val key = cacheKey(path)
+        if (failed.contains(key)) {
+            lastSource = "none"
+            lastMs = 0
+            return null
+        }
+
         memory.get(key)?.let {
             lastSource = "memory"
             lastMs = 0
@@ -135,12 +167,18 @@ object ThumbnailStore {
             val started = SystemClock.elapsedRealtime()
             val packed = withContext(Dispatchers.IO) { produce(path, cls, width, quality) }
             val elapsed = SystemClock.elapsedRealtime() - started
-            if (packed == null) {
+            val jpeg = packed?.let { jpegOf(it) }
+            if (jpeg == null) {
+                // Remembered across visits and restarts: a file this decoder
+                // cannot render must not cost a second on every scroll past.
+                failed.add(key)
+                if (folder != null) {
+                    withContext(Dispatchers.IO) { writeMarker(folder, key) }
+                }
                 lastMs = elapsed
                 lastSource = "none"
                 return@withPermit null
             }
-            val jpeg = jpegOf(packed) ?: return@withPermit null
             if (folder != null) {
                 withContext(Dispatchers.IO) { writeAtomically(folder, key, jpeg) }
             }
@@ -155,6 +193,7 @@ object ThumbnailStore {
     /** Frees both layers; returns the disk bytes that were removed. */
     suspend fun clear(): Long {
         memory.evictAll()
+        failed.clear()
         val folder = dir ?: return 0L
         return withContext(Dispatchers.IO) {
             var freed = 0L
@@ -173,25 +212,20 @@ object ThumbnailStore {
 
     fun diskCount(): Int {
         val folder = dir ?: return 0
-        return folder.listFiles()?.size ?: 0
+        // "no preview" markers are zero-byte bookkeeping, not cached images.
+        return folder.listFiles()?.count { it.name.endsWith(".jpg") } ?: 0
     }
 
     // --- production -----------------------------------------------------------
 
     private fun produce(path: String, cls: String, width: Int, quality: Int): ByteArray? {
-        val extension = path.substringAfterLast('.', "").lowercase()
+        val route = MediaFormats.thumbnailRoute(path, cls) ?: return null
         return try {
-            when {
-                cls == "video" -> videoFrame(path, width, quality)
-                extension == "avif" -> {
-                    producedSource = "platform"
-                    AvifStill.decode(path, width)?.let { still ->
-                        bitmapToJpeg(still, quality).also { still.recycle() }
-                    }
-                }
-                extension == "heic" || extension == "heif" -> platformImage(path, width, quality)
-                extension in JPEG_EXT -> jpegThumb(path, width, quality)
-                else -> {
+            when (route) {
+                MediaFormats.ThumbRoute.Video -> videoFrame(path, width, quality)
+                MediaFormats.ThumbRoute.PlatformImage -> platformImage(path, width, quality)
+                MediaFormats.ThumbRoute.Jpeg -> jpegThumb(path, width, quality)
+                MediaFormats.ThumbRoute.Rust -> {
                     producedSource = "rust"
                     NativeBridge.thumbnailImage(path, width, quality)
                 }
@@ -210,14 +244,7 @@ object ThumbnailStore {
      * SoC), and the resulting pixels are still encoded to JPEG by Rust.
      */
     private fun jpegThumb(path: String, width: Int, quality: Int): ByteArray? {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(path, bounds)
-        val megapixels = if (bounds.outWidth > 0) {
-            bounds.outWidth.toLong() * bounds.outHeight / 1_000_000L
-        } else {
-            0L
-        }
-        if (megapixels < PLATFORM_JPEG_MIN_MEGAPIXELS) {
+        if (!MediaFormats.usePlatformJpeg(MediaFormats.boundsOf(path), true)) {
             producedSource = "rust"
             return NativeBridge.thumbnailImage(path, width, quality)
         }
@@ -234,6 +261,13 @@ object ThumbnailStore {
      * preview size, which is far cheaper than decoding 1080p and downscaling.
      */
     private fun videoFrame(path: String, width: Int, quality: Int): ByteArray? {
+        // AV1 frames cost ~1.2 s each on this SoC's software decoder. The
+        // container says nothing about the codec, but reading the track header
+        // is cheap, so an AV1 file is refused a preview up front.
+        if (isAv1(path)) {
+            Log.i("Vaultline", "thumb skip av1 path=$path")
+            return null
+        }
         val retriever = MediaMetadataRetriever()
         producedSource = "platform"
         return try {
@@ -246,6 +280,14 @@ object ThumbnailStore {
                 ?.toIntOrNull() ?: 0
             val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
                 ?.toIntOrNull() ?: 0
+
+            // A real 4K H.264 frame costs ~2.9 s even scaled to 320 px (the
+            // decoder still runs at 4K), and this panel could not show the
+            // detail anyway. Above 1080p there is no preview.
+            if (maxOf(sourceWidth, sourceHeight) > 1920) {
+                Log.i("Vaultline", "thumb skip >1080p path=$path ${sourceWidth}x$sourceHeight")
+                return null
+            }
 
             // Just past the start: a keyframe there is nearly free to fetch,
             // while a 10% seek made the software AV1 decoder take 1.4 s.
@@ -289,14 +331,31 @@ object ThumbnailStore {
         }
     }
 
+    /** True when the first video track is AV1, read from the track header only. */
+    private fun isAv1(path: String): Boolean {
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(path)
+            (0 until extractor.trackCount).any { index ->
+                val mime = runCatching {
+                    extractor.getTrackFormat(index).getString(MediaFormat.KEY_MIME)
+                }.getOrNull()
+                mime == MediaFormat.MIMETYPE_VIDEO_AV1
+            }
+        } catch (t: Throwable) {
+            false
+        } finally {
+            runCatching { extractor.release() }
+        }
+    }
+
     /** Platform decoder for pixels (HEIC, huge JPEG), Rust encoder for the bytes. */
     private fun platformImage(path: String, width: Int, quality: Int): ByteArray? {
         producedSource = "platform"
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(path, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val bounds = MediaFormats.boundsOf(path)
+        if (bounds.width <= 0 || bounds.height <= 0) return null
         var sample = 1
-        val longest = maxOf(bounds.outWidth, bounds.outHeight)
+        val longest = maxOf(bounds.width, bounds.height)
         while (longest / (sample * 2) >= width) sample *= 2
         val bitmap = BitmapFactory.decodeFile(
             path,
@@ -379,6 +438,11 @@ object ThumbnailStore {
         )
     }.getOrNull()
 
+    /** Zero-byte record that this key produced no preview. Survives restarts. */
+    private fun writeMarker(folder: File, key: String) {
+        runCatching { File(folder, "$key.none").writeBytes(ByteArray(0)) }
+    }
+
     private fun writeAtomically(folder: File, key: String, jpeg: ByteArray) {
         runCatching {
             val temp = File(folder, "$key.tmp")
@@ -388,7 +452,9 @@ object ThumbnailStore {
     }
 
     private fun trimDisk(folder: File) {
-        val files = folder.listFiles()?.filter { it.isFile } ?: return
+        // Only JPEGs count against the cap; the zero-byte markers stay so a
+        // trimmed cache does not turn into a retry of everything that failed.
+        val files = folder.listFiles()?.filter { it.isFile && it.name.endsWith(".jpg") } ?: return
         var total = files.sumOf { it.length() }
         if (total <= DISK_LIMIT_BYTES) return
         files.sortedBy { it.lastModified() }.forEach { file ->

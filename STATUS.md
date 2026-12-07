@@ -14,6 +14,9 @@ Updated 2026-12-07. Target device: TCL C06, MStar MT5867, Android 11, 720p, 1 GB
 | **Action bar replaces the MENU key** (arrows + OK only) | LEFT to the rail, DOWN onto the bar, RIGHT×2, OK toggled ASC→DESC and the subtitle changed to `NAME ↓`; RIGHT, OK switched LIST→GRID |
 | **Photo/video thumbnails** in grid and list | every visible cell had real pixel variance (stddev 27–97) and `thumb token=` logs show decoded sizes; 12 files cold in 3.9 s, warm pass 1–2 ms per tile |
 | Thumbnail disk cache | settings reported `32 files · 425 KB`; OK on the row cleared it to `0 files · Empty` |
+| **One routing table** (`MediaFormats`) for grid, list and viewer, including the 8 MP rule | 96 MP stays on the platform path (805 ms), small JPEGs on Rust (110 ms); AVIF/TIFF/AVI/MPG/MXF files answer in 0–2 ms and write no cache entry |
+| **No-preview files are remembered** | 10-bit H.264 `.mkv` 931 ms cold, AV1 296 ms cold → 1 ms on the next visit and after a force-stop (marker read at init) |
+| Memory while browsing | 55.5 MB PSS idle → 81.2 MB after the 43-file grid → 87.2 MB with `img_100mp.jpg` open; caches trimmed 14→10 MB (previews) and 16→12 MB (viewer) |
 | **Settings page**: values apply + persist | RIGHT changed Layout Grid→List, BACK showed `LIST · NAME`, force-stop + relaunch still `LIST` |
 | Image viewer action bar (ZOOM/DETAILS/PREV/NEXT/CLOSE) | DOWN from fit opens the bar; DETAILS showed the IMAGE panel |
 | Video player action bar (PLAY/−10s/+10s/INFO/CLOSE) | two DOWNs from playback focus the bar; labels present in the view tree |

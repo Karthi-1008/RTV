@@ -15,12 +15,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.sp
+import dev.vaultline.tv.core.MediaFormats
 import dev.vaultline.tv.core.ThumbnailStore
 
 /** Longest edge of a cached preview. A 200 dp grid cell is ~200–300 px here. */
 const val THUMB_WIDTH = 320
-
-private val THUMB_CLASSES = setOf("image", "video")
 
 /**
  * One preview slot: the cached thumbnail when there is one, the class glyph
@@ -40,7 +39,9 @@ fun FileThumb(
     contentScale: ContentScale = ContentScale.Crop,
 ) {
     val tint = if (focused) Vault.Accent else Vault.TextSecondary
-    val eligible = enabled && cls in THUMB_CLASSES
+    // The routing table decides, not the class alone: a format whose preview
+    // would be slow or impossible keeps its glyph instead of spinning a worker.
+    val eligible = enabled && MediaFormats.thumbnailRoute(path, cls) != null
 
     var bitmap by remember(path) { mutableStateOf(if (eligible) ThumbnailStore.cached(path) else null) }
     LaunchedEffect(path, eligible) {

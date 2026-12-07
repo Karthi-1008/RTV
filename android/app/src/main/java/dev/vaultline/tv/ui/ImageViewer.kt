@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.vaultline.core.NativeBridge
 import dev.vaultline.tv.core.AvifStill
+import dev.vaultline.tv.core.MediaFormats
 import dev.vaultline.tv.core.ThumbnailStore
 import dev.vaultline.tv.data.FileRow
 import java.nio.ByteBuffer
@@ -56,10 +57,11 @@ import kotlinx.coroutines.withContext
 
 /**
  * Decoded-photo LRU shared by every viewer session: opening the same photo, or
- * stepping forward and back, does no work at all. 16 MB holds three 1280 px
- * frames — the number the viewer actually keeps on screen.
+ * stepping forward and back, does no work at all. 12 MB holds two 1280 px
+ * frames — enough for Prev/Next stepping — and keeps the viewer's share of the
+ * 90 MB PSS measured with a 96 MP photo open from growing further.
  */
-private val photoCache = object : LruCache<String, Bitmap>(16 * 1024 * 1024) {
+private val photoCache = object : LruCache<String, Bitmap>(12 * 1024 * 1024) {
     override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
 }
 
@@ -373,42 +375,29 @@ private fun FactRow(label: String, value: String) {
 }
 
 /**
- * Big JPEGs are decoded by the platform on this SoC. Skia's JPEG path is
- * NEON-optimised libjpeg-turbo with scaled IDCT, and the Rust crates are pure
- * scalar Rust: on a 96 MP photo the platform path is several times faster
- * (measured, see docs/MEDIA_MATRIX.md). Small JPEGs and every other format
- * stay on the Rust decoder, which also carries EXIF and scaling behaviour.
+ * Format routing lives in [MediaFormats], the same table the grid previews
+ * use. Big JPEGs are decoded by the platform on this SoC: Skia's JPEG path is
+ * NEON-optimised libjpeg-turbo with scaled IDCT and the Rust crates are pure
+ * scalar Rust, so above 8 MP the platform path is several times faster
+ * (measured, see docs/MEDIA_MATRIX.md).
  */
-private const val PLATFORM_JPEG_MIN_MEGAPIXELS = 8L
-
-/** Formats with no Rust decoder that the Android platform can still open. */
-private val PLATFORM_ONLY_EXT = setOf("heic", "heif")
-
 private fun decodeAny(path: String, maxDim: Int, platformJpeg: Boolean): Bitmap {
-    val extension = path.substringAfterLast('.', "").lowercase()
-    return when {
-        extension == "avif" -> AvifStill.decode(path, maxDim)
+    val extension = MediaFormats.extensionOf(path)
+    return when (MediaFormats.decodeRoute(path)) {
+        MediaFormats.DecodeRoute.Avif -> AvifStill.decode(path, maxDim)
             ?: decodeOnPlatform(path, maxDim)
             ?: throw IllegalStateException(
                 AvifStill.lastError ?: "This AVIF could not be decoded on this TV."
             )
-        extension in PLATFORM_ONLY_EXT -> decodeOnPlatform(path, maxDim)
+        MediaFormats.DecodeRoute.PlatformImage -> decodeOnPlatform(path, maxDim)
             ?: throw IllegalStateException(
                 "This TV's ${extension.uppercase()} decoder rejected this file."
             )
-        extension in RAW_EXT -> decodeRaw(path, maxDim)
-        extension in JPEG_EXT -> decodeJpeg(path, maxDim, platformJpeg)
-        else -> decodePacked(path, maxDim)
+        MediaFormats.DecodeRoute.Raw -> decodeRaw(path, maxDim)
+        MediaFormats.DecodeRoute.Jpeg -> decodeJpeg(path, maxDim, platformJpeg)
+        MediaFormats.DecodeRoute.Packed -> decodePacked(path, maxDim)
     }
 }
-
-private val JPEG_EXT = setOf("jpg", "jpeg", "jpe")
-
-/** Camera RAW containers, mirroring `RAW_EXT` in `vaultline-image`. */
-private val RAW_EXT = setOf(
-    "dng", "cr2", "cr3", "nef", "nrw", "arw", "srf", "sr2", "raf", "orf", "rw2", "pef", "srw",
-    "3fr", "erf", "kdc", "mrw", "x3f", "iiq",
-)
 
 /**
  * RAW files are shown from their embedded camera JPEG: Rust finds and extracts
@@ -444,14 +433,8 @@ private fun decodeRaw(path: String, maxDim: Int): Bitmap {
 }
 
 private fun decodeJpeg(path: String, maxDim: Int, platformJpeg: Boolean): Bitmap {
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeFile(path, bounds)
-    val megapixels = if (bounds.outWidth > 0) {
-        bounds.outWidth.toLong() * bounds.outHeight / 1_000_000L
-    } else {
-        0L
-    }
-    if (platformJpeg && megapixels >= PLATFORM_JPEG_MIN_MEGAPIXELS) {
+    val bounds = MediaFormats.boundsOf(path)
+    if (MediaFormats.usePlatformJpeg(bounds, platformJpeg)) {
         decodeJpegOnPlatform(path, maxDim, bounds)?.let { return it }
     }
     return decodePacked(path, maxDim)
@@ -477,10 +460,10 @@ private fun decodeOnPlatform(path: String, maxDim: Int): Bitmap? {
 private fun decodeJpegOnPlatform(
     path: String,
     maxDim: Int,
-    bounds: BitmapFactory.Options,
+    bounds: MediaFormats.Bounds,
 ): Bitmap? {
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-    val sample = sampleSizeFor(bounds.outWidth, bounds.outHeight, maxDim)
+    if (bounds.width <= 0 || bounds.height <= 0) return null
+    val sample = sampleSizeFor(bounds.width, bounds.height, maxDim)
     val bitmap = runCatching {
         BitmapFactory.decodeFile(
             path,
