@@ -76,7 +76,7 @@ open are now handled inside the app:
 
 | Format | Before | Now |
 |---|---|---|
-| **AVIF** | rejected — no AVIF decoder in Android 11 | Rust parses the ISO-BMFF container (`avif-parse`), the TV's `video/av01` decoder renders the still frame: 656×369 in **773–855 ms** |
+| **AVIF** | rejected — no AVIF decoder in Android 11 | Rust parses the ISO-BMFF container (`avif-parse`), the TV's `video/av01` decoder renders the still frame: 656×369 in **773–855 ms**, 1920×1080 in **1.1 s**. The decoders declare `size max 1920x1088`, so a larger AVIF (2048×1536, 4000×6000) is refused in 0–2 ms with its size and the ffmpeg line that converts it to JPEG — it cannot be decoded here at all |
 | **RAW** (CR2, NEF, ARW, DNG, ORF, RW2, PEF, SRW, RAF, …) | rejected | Rust finds the camera-rendered JPEG preview inside the container and extracts it (bytes + EXIF orientation); the platform decoder renders it: 4000×3000 preview → **376 ms** (was 1209 ms through the scalar Rust decoder) |
 | **Big JPEG** (high-megapixel, high quality) | 2528 ms for 96 MP | platform scaled decode when the image is ≥ 8 MP: **817 ms**; 12 MP phone photo **1057 ms** (was 1958 ms) |
 | **HEIC/HEIF** | platform decoder | unchanged, 1440×960 in 621 ms |

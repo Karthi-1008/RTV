@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.media.Image
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
+import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.os.SystemClock
 import dev.vaultline.core.NativeBridge
@@ -41,10 +42,47 @@ object AvifStill {
             return null
         }
 
+        // Measured on this TV: both AV1 decoders stop at 1920x1088 (see their
+        // <Limit name="size"> entries). A larger still cannot be decoded at all —
+        // 1920x1080 takes 1.1 s, 2048x1536 is refused, 4000x6000 spends ~2 s and
+        // then errors inside OMX.MS.AV1.Decoder. Refusing it up front keeps the
+        // message specific and costs nothing.
+        val limit = av1Limit
+        if (width > limit.width || height > limit.height) {
+            val name = path.substringAfterLast('/')
+            lastError = "This AVIF is $width\u00d7$height. The TV's AV1 decoder handles at most " +
+                "${limit.width}\u00d7${limit.height}, so this file cannot be decoded here. " +
+                "Convert it on a computer: ffmpeg -i \"$name\" ${name.substringBeforeLast('.')}.jpg"
+            return null
+        }
+
         val obu = packed.copyOfRange(12, packed.size)
         return runCatching { decodeAv1(obu, width, height, bitDepth, maxDim) }
-            .onFailure { lastError = it.message }
+            // A MediaCodec exception often carries no message; without a fallback
+            // the viewer would show the generic "could not be decoded" line.
+            .onFailure { lastError = it.message ?: "The AV1 decoder rejected this AVIF (${it.javaClass.simpleName})." }
             .getOrNull()
+    }
+
+    /** Largest frame the first AV1 decoder on this device advertises. */
+    private data class Limit(val width: Int, val height: Int)
+
+    private val av1Limit: Limit by lazy {
+        val fallback = Limit(1920, 1088)
+        runCatching {
+            MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+                .firstOrNull { info ->
+                    !info.isEncoder &&
+                        info.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_VIDEO_AV1, true) }
+                }
+                ?.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AV1)
+                ?.videoCapabilities
+                ?.let { capabilities ->
+                    val width = capabilities.supportedWidths.upper
+                    val height = capabilities.supportedHeights.upper
+                    if (width > 0 && height > 0) Limit(width, height) else fallback
+                }
+        }.getOrNull() ?: fallback
     }
 
     var lastError: String? = null

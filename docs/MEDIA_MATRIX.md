@@ -163,10 +163,22 @@ Full-screen viewer on the same unit:
 |---|---|---|
 | `img_100mp.jpg` | 1280×853 | 1082 ms |
 | `avif_sample.avif` | 656×369 | 713 ms |
+| `avif_1920x1080.avif` (generated) | 1280×720 | 1346 ms |
+| `7904913070_avif.avif` (4000×6000) | refused: decoder max 1920×1088 | 335 ms (was 2618 ms, generic message) |
+| `7904913070_avif.jpg` (the same picture as JPEG) | 853×1280 | 667 ms |
 | `camera_preview.cr2` | 960×1280 | 366 ms |
 
 The 96 MP file is the slowest photo on the unit and sits at about one second;
 the same file needed 2.5 s before the platform fast path was added.
+
+**AVIF has a size ceiling.** Both AV1 decoders on this TV declare
+`<Limit name="size" ... max="1920x1088"/>`, so an AVIF larger than that cannot
+be decoded at all — there is no pure-Rust AV1 decoder for 32-bit ARM to fall
+back on. Measured: 1920×1080 decodes, 2048×1536 and 4000×6000 do not. The viewer
+checks the container's `ispe` size against the decoder's advertised limit and
+refuses the file in 0.1–0.3 s with the size, the limit and the `ffmpeg` line
+that turns it into a JPEG, instead of spending ~2 s inside `OMX.MS.AV1.Decoder`
+and then showing a generic error.
 
 ## Subtitles
 
