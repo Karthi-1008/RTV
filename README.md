@@ -8,7 +8,18 @@ Kotlin shell. Built and verified against a TCL C06 (MStar MT5867, Android 11,
 
 - Browses internal storage and OS-mounted USB volumes at real paths.
 - Grid and dense list modes, natural sorting, sort by name/size/date/type.
-- Custom TV focus ring, MENU actions (sort, order, layout, rescan, switch storage).
+- Custom TV focus ring and an on-screen **D-pad action bar** (UP, SORT, ORDER,
+  LAYOUT, RESCAN, SETTINGS). The remote's MENU key is optional: every action is
+  reachable with arrows and OK, because many TV remotes never send KEYCODE_MENU.
+- **Thumbnails** for photos and videos in both grid and list, decoded and
+  JPEG-encoded in Rust, cached in memory and on disk. Measured cold on the TV:
+  GIF 79 ms, WebP 211 ms, HEIC 289 ms, RAW (CR2) 328 ms, H.264 frame 262 ms,
+  HEVC frame 341 ms, 12 MP JPEG 448 ms, 96 MP JPEG 443 ms. Scrolling back over a
+  preview costs 1–2 ms (memory LRU).
+- **Settings page**: layout, sort, order, thumbnails on/off, photo detail
+  (960/1280/1600 px), fast JPEG path, thumbnail quality, video resume, timing
+  strip, thumbnail-cache size and clear, reset. Values apply immediately and
+  survive restarts.
 - Real metadata (size, date, filesystem type, free space, read-only state).
 - Image viewer, up to 96 MP. JPEG of any resolution opens at a reduced scale
   (96 MP in **0.8 s**, 12 MP in **1.1 s**), including progressive and CMYK; PNG,
@@ -109,6 +120,14 @@ adb shell am start -n dev.vaultline.tv/.MainActivity \
 adb logcat -d | grep "benchimg token=bench1"
 ```
 
+Thumbnail pipeline timing, cold pass + warm pass, one log line per file:
+
+```bash
+adb shell am start -n dev.vaultline.tv/.MainActivity \
+  --es thumbs /sdcard/Android/data/dev.vaultline.tv/files/ThumbTest --es token t1
+adb logcat -d | grep "thumb token=t1"
+```
+
 On-device listing benchmark (runs the real core on the TV, including FUSE/NTFS):
 
 ```bash
@@ -128,11 +147,14 @@ crates/
   vaultline-ffi/    the only JNI surface, panic-contained
   vaultline-bench/  on-device benchmark binary
 android/app/        Kotlin shell: Activity, storage, Media3, Compose UI
-                    (AvifStill.kt drives the platform AV1 decoder)
+                    (AvifStill.kt drives the platform AV1 decoder;
+                     ThumbnailStore.kt is the memory + disk preview cache;
+                     SettingsScreen.kt / ActionBar.kt are the new UI surfaces)
 docs/               device report, ADRs, MEDIA_MATRIX, COMPATIBILITY
 recon/              raw device dumps and TV screenshots
 tools/              build.sh, run.sh, convert-for-tv.sh, matrix.sh,
-                    make_images.py, make_raw.py
+                    make_images.py, make_raw.py,
+                    check_grid_pixels.py (verifies previews in a screenshot)
 ```
 
 ## Licensing

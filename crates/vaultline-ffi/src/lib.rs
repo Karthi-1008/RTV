@@ -18,7 +18,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::time::Instant;
 
-use jni::objects::{JObject, JObjectArray, JString};
+use jni::objects::{JIntArray, JObject, JObjectArray, JString};
 use jni::sys::jstring;
 use jni::JNIEnv;
 use serde::Serialize;
@@ -470,6 +470,110 @@ pub extern "system" fn Java_dev_vaultline_core_NativeBridge_rawPreview<'l>(
     .unwrap_or_else(|_| {
         let mut out = vec![0u8; 12];
         out.extend_from_slice(b"native panic while reading the RAW preview");
+        out
+    });
+
+    match env.byte_array_from_slice(&packed) {
+        Ok(array) => array.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+fn pack_thumbnail(result: Result<vaultline_image::Thumbnail, vaultline_image::ImageError>) -> Vec<u8> {
+    let mut out: Vec<u8>;
+    match result {
+        Ok(thumb) => {
+            out = Vec::with_capacity(8 + thumb.jpeg.len());
+            out.extend_from_slice(&thumb.width.to_le_bytes());
+            out.extend_from_slice(&thumb.height.to_le_bytes());
+            out.extend_from_slice(&thumb.jpeg);
+        }
+        Err(error) => {
+            let message = error.to_string();
+            out = Vec::with_capacity(8 + message.len());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(message.as_bytes());
+        }
+    }
+    out
+}
+
+/// Decode → scale → JPEG-encode, entirely in Rust, as one call.
+/// Packed as `[u32 LE width][u32 LE height][JPEG bytes]`; on failure width is 0
+/// and the remainder is a UTF-8 message. The shell writes these bytes straight
+/// into the thumbnail cache, so the same small JPEG is what the grid draws.
+#[no_mangle]
+pub extern "system" fn Java_dev_vaultline_core_NativeBridge_thumbnailImage<'l>(
+    mut env: JNIEnv<'l>,
+    _this: JObject<'l>,
+    path: JString<'l>,
+    max_dim: jni::sys::jint,
+    quality: jni::sys::jint,
+) -> jni::sys::jbyteArray {
+    let Some(path) = read_java_string(&mut env, &path) else {
+        return std::ptr::null_mut();
+    };
+    let max_dim = max_dim.clamp(64, 1024) as u32;
+    let quality = quality.clamp(40, 95) as u8;
+
+    let packed = catch_unwind(AssertUnwindSafe(move || {
+        pack_thumbnail(vaultline_image::thumbnail(
+            Path::new(&path),
+            max_dim,
+            quality,
+        ))
+    }))
+    .unwrap_or_else(|_| {
+        let mut out = vec![0u8; 8];
+        out.extend_from_slice(b"native panic while building a thumbnail");
+        out
+    });
+
+    match env.byte_array_from_slice(&packed) {
+        Ok(array) => array.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+/// Encodes 0xAARRGGBB pixels as JPEG using the same Rust encoder as the native
+/// thumbnail path. The shell uses it for frames a platform video decoder had to
+/// produce, so every cache entry is encoded in one place.
+/// Packed identically: `[u32 LE width][u32 LE height][JPEG bytes]`.
+#[no_mangle]
+pub extern "system" fn Java_dev_vaultline_core_NativeBridge_encodeJpeg<'l>(
+    env: JNIEnv<'l>,
+    _this: JObject<'l>,
+    width: jni::sys::jint,
+    height: jni::sys::jint,
+    pixels: JIntArray<'l>,
+    quality: jni::sys::jint,
+) -> jni::sys::jbyteArray {
+    if width <= 0 || height <= 0 {
+        return std::ptr::null_mut();
+    }
+    let expected = (width as usize).saturating_mul(height as usize);
+    if expected == 0 || expected > 8192 * 8192 {
+        return std::ptr::null_mut();
+    }
+    let available = env.get_array_length(&pixels).unwrap_or(0).max(0) as usize;
+    if available < expected {
+        return std::ptr::null_mut();
+    }
+    let mut buffer = vec![0i32; expected];
+    if env.get_int_array_region(&pixels, 0, &mut buffer).is_err() {
+        return std::ptr::null_mut();
+    }
+
+    let w = width as u32;
+    let h = height as u32;
+    let quality = quality.clamp(40, 95) as u8;
+    let packed = catch_unwind(AssertUnwindSafe(move || {
+        pack_thumbnail(vaultline_image::encode_argb(w, h, &buffer, quality))
+    }))
+    .unwrap_or_else(|_| {
+        let mut out = vec![0u8; 8];
+        out.extend_from_slice(b"native panic while encoding a thumbnail");
         out
     });
 

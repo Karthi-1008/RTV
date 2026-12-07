@@ -20,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,6 +47,7 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import dev.vaultline.tv.core.ThumbnailStore
 import dev.vaultline.tv.data.FileRow
 import kotlinx.coroutines.delay
 import java.io.File
@@ -57,9 +59,16 @@ import java.util.Locale
  * probing (later phase) and the data source, not the decode loop.
  */
 @Composable
-fun VideoPlayer(file: FileRow, onClose: () -> Unit, token: String = "") {
+fun VideoPlayer(
+    file: FileRow,
+    onClose: () -> Unit,
+    token: String = "",
+    resumeVideos: Boolean = true,
+) {
     val context = LocalContext.current
     var chromeVisible by remember { mutableStateOf(true) }
+    var barIndex by remember { mutableIntStateOf(0) }
+    var barFocused by remember { mutableStateOf(false) }
     var showInfo by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
     var errorDetail by remember { mutableStateOf<String?>(null) }
@@ -68,6 +77,13 @@ fun VideoPlayer(file: FileRow, onClose: () -> Unit, token: String = "") {
     var isPlaying by remember { mutableStateOf(false) }
     var ended by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
+    val barItems = listOf(
+        BarItem(if (isPlaying) "PAUSE" else "PLAY"),
+        BarItem("−10s"),
+        BarItem("+10s"),
+        BarItem("INFO"),
+        BarItem("CLOSE"),
+    )
     val prefs = remember { context.getSharedPreferences("vaultline-playback", Context.MODE_PRIVATE) }
     // Decoder fallback lets Media3 move from a hardware decoder to another
     // (including a software one) when the first one rejects the stream. Without
@@ -116,7 +132,7 @@ fun VideoPlayer(file: FileRow, onClose: () -> Unit, token: String = "") {
         }
         player.addListener(listener)
 
-        val resumeAt = prefs.getLong(file.path, 0L)
+        val resumeAt = if (resumeVideos) prefs.getLong(file.path, 0L) else 0L
         player.setMediaItem(buildMediaItem(file))
         player.prepare()
         if (resumeAt > 5_000L) player.seekTo(resumeAt)
@@ -124,7 +140,7 @@ fun VideoPlayer(file: FileRow, onClose: () -> Unit, token: String = "") {
 
         onDispose {
             val last = player.currentPosition
-            if (last > 5_000L && player.duration > 60_000L) {
+            if (resumeVideos && last > 5_000L && player.duration > 60_000L) {
                 prefs.edit().putLong(file.path, last).apply()
             }
             player.removeListener(listener)
@@ -134,8 +150,15 @@ fun VideoPlayer(file: FileRow, onClose: () -> Unit, token: String = "") {
 
     LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
 
-    LaunchedEffect(isPlaying, chromeVisible) {
-        if (chromeVisible && isPlaying) {
+    // Keep the grid behind the player from decoding previews while video is
+    // playing: this SoC has one core cluster and the player needs it.
+    DisposableEffect(Unit) {
+        ThumbnailStore.enterInteractive()
+        onDispose { ThumbnailStore.exitInteractive() }
+    }
+
+    LaunchedEffect(isPlaying, chromeVisible, barFocused) {
+        if (chromeVisible && isPlaying && !barFocused) {
             delay(3_500)
             chromeVisible = false
         }
@@ -162,7 +185,22 @@ fun VideoPlayer(file: FileRow, onClose: () -> Unit, token: String = "") {
         chromeVisible = true
     }
 
+    fun runBarAction(i: Int) {
+        when (i) {
+            0 -> togglePlay()
+            1 -> player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L))
+            2 -> player.seekTo(player.currentPosition + 10_000L)
+            3 -> showInfo = !showInfo
+            4 -> onClose()
+        }
+        chromeVisible = true
+    }
+
     BackHandler {
+        if (barFocused) {
+            barFocused = false
+            return@BackHandler
+        }
         val last = player.currentPosition
         if (last > 5_000L) prefs.edit().putLong(file.path, last).apply()
         onClose()
@@ -176,6 +214,30 @@ fun VideoPlayer(file: FileRow, onClose: () -> Unit, token: String = "") {
             .focusable()
             .onKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
+                val repeat = event.nativeKeyEvent.repeatCount > 0
+
+                if (barFocused) {
+                    return@onKeyEvent when (event.key) {
+                        Key.DirectionLeft -> {
+                            barIndex = (barIndex - 1).coerceAtLeast(0)
+                            true
+                        }
+                        Key.DirectionRight -> {
+                            barIndex = (barIndex + 1).coerceAtMost(barItems.lastIndex)
+                            true
+                        }
+                        Key.DirectionUp -> {
+                            barFocused = false
+                            true
+                        }
+                        Key.DirectionCenter, Key.Enter -> {
+                            if (!repeat) runBarAction(barIndex)
+                            true
+                        }
+                        else -> false
+                    }
+                }
+
                 when (event.key) {
                     Key.DirectionCenter, Key.Enter, Key.MediaPlayPause -> {
                         togglePlay()
@@ -195,12 +257,22 @@ fun VideoPlayer(file: FileRow, onClose: () -> Unit, token: String = "") {
                         chromeVisible = true
                         true
                     }
+                    // Hidden chrome → show it; visible chrome → move focus into
+                    // the on-screen buttons. This is the whole reason the player
+                    // no longer needs the remote's MENU key.
                     Key.DirectionDown -> {
-                        chromeVisible = !chromeVisible
+                        if (!chromeVisible) {
+                            chromeVisible = true
+                        } else {
+                            barFocused = true
+                            barIndex = 0
+                        }
                         true
                     }
                     Key.Menu -> {
-                        showInfo = !showInfo
+                        chromeVisible = true
+                        barFocused = true
+                        barIndex = 0
                         true
                     }
                     else -> false
@@ -242,7 +314,18 @@ fun VideoPlayer(file: FileRow, onClose: () -> Unit, token: String = "") {
                 Box(Modifier.fillMaxWidth().height(3.dp).background(Vault.Hairline)) {
                     Box(Modifier.fillMaxWidth(fraction).height(3.dp).background(Vault.Accent))
                 }
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(8.dp))
+                ActionBar(
+                    items = barItems,
+                    index = barIndex,
+                    focused = barFocused,
+                    onTap = { tapped ->
+                        barIndex = tapped
+                        barFocused = true
+                        runBarAction(tapped)
+                    },
+                )
+                Spacer(Modifier.height(4.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     BasicText(
                         timeText(position),
@@ -296,7 +379,7 @@ fun VideoPlayer(file: FileRow, onClose: () -> Unit, token: String = "") {
                 )
                 Spacer(Modifier.height(8.dp))
                 BasicText(
-                    "OK play/pause · ← → seek 10s · DOWN hide · BACK close",
+                    "OK play/pause · ← → seek 10s · BACK close",
                     style = VaultType.Micro.copy(color = Vault.TextMuted, letterSpacing = 1.sp),
                 )
             }

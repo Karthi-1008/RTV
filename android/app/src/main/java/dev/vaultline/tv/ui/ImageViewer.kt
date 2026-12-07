@@ -3,6 +3,8 @@ package dev.vaultline.tv.ui
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
+import android.os.SystemClock
+import android.util.LruCache
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -19,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -44,19 +47,21 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.vaultline.core.NativeBridge
 import dev.vaultline.tv.core.AvifStill
+import dev.vaultline.tv.core.ThumbnailStore
 import dev.vaultline.tv.data.FileRow
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
- * Longest side handed to the Rust decoder. The panel is 1280×720, so 1280 is
- * all the detail the screen can show. It also matters for speed: JPEG DCT
- * scaling only offers 1, 1/2, 1/4 and 1/8, and asking for 1600 on a 5472-wide
- * photo forces the 1/2 step (5 MP decoded) instead of 1/4.
+ * Decoded-photo LRU shared by every viewer session: opening the same photo, or
+ * stepping forward and back, does no work at all. 16 MB holds three 1280 px
+ * frames — the number the viewer actually keeps on screen.
  */
-private const val VIEWER_MAX_DIM = 1280
+private val photoCache = object : LruCache<String, Bitmap>(16 * 1024 * 1024) {
+    override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+}
 
 @Composable
 fun ImageViewer(
@@ -64,6 +69,8 @@ fun ImageViewer(
     startIndex: Int,
     onClose: () -> Unit,
     token: String = "",
+    maxDim: Int = 1280,
+    platformJpeg: Boolean = true,
 ) {
     var index by remember { mutableIntStateOf(startIndex.coerceIn(0, images.lastIndex.coerceAtLeast(0))) }
     var bitmap by remember { mutableStateOf<Bitmap?>(null) }
@@ -73,48 +80,108 @@ fun ImageViewer(
     var panX by remember { mutableFloatStateOf(0f) }
     var panY by remember { mutableFloatStateOf(0f) }
     var showInfo by remember { mutableStateOf(false) }
+    var decodeMs by remember { mutableIntStateOf(0) }
+    var barIndex by remember { mutableIntStateOf(0) }
+    var barFocused by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
     val row = images.getOrNull(index)
 
-    LaunchedEffect(index) {
+    LaunchedEffect(index, maxDim, platformJpeg) {
         val target = images.getOrNull(index) ?: return@LaunchedEffect
-        loading = true
-        error = null
-        bitmap = null
+        val key = "${target.path}@$maxDim@$platformJpeg"
         zoom = 1f
         panX = 0f
         panY = 0f
-        val started = android.os.SystemClock.elapsedRealtime()
-        val result = withContext(Dispatchers.IO) {
-            runCatching { decodeAny(target.path, VIEWER_MAX_DIM) }
+        error = null
+
+        val cached = photoCache.get(key)
+        if (cached != null) {
+            bitmap = cached
+            loading = false
+            decodeMs = 0
+            android.util.Log.i(
+                "Vaultline",
+                "image token=$token path=${target.path} decoded=${cached.width}x${cached.height} ms=0 cache=hit",
+            )
+            return@LaunchedEffect
         }
-        val elapsed = android.os.SystemClock.elapsedRealtime() - started
+
+        loading = true
+        bitmap = null
+        val started = SystemClock.elapsedRealtime()
+        // One pass on purpose. A cheap low-resolution first pass was measured
+        // on the TV and made things worse: libjpeg only offers 1/1, 1/2, 1/4
+        // and 1/8, so a 96 MP file pays the same entropy decode at 640 px as at
+        // 1280 px and the photo then sharpens for a second time. The LRU above
+        // is what makes browsing instant, not a second decode.
+        val result = withContext(Dispatchers.IO) {
+            runCatching { decodeAny(target.path, maxDim, platformJpeg) }
+        }
+        val elapsed = SystemClock.elapsedRealtime() - started
+        loading = false
+        decodeMs = elapsed.toInt()
         result
-            .onSuccess {
-                bitmap = it
+            .onSuccess { image ->
+                bitmap = image
+                photoCache.put(key, image)
                 android.util.Log.i(
                     "Vaultline",
-                    "image token=$token path=${target.path} decoded=${it.width}x${it.height} ms=$elapsed",
+                    "image token=$token path=${target.path} " +
+                        "decoded=${image.width}x${image.height} ms=$elapsed cache=miss",
                 )
             }
-            .onFailure {
-                error = it.message ?: "This image could not be decoded."
+            .onFailure { failure ->
+                error = failure.message ?: "This image could not be decoded."
                 android.util.Log.w(
                     "Vaultline",
-                    "image failed token=$token path=${target.path} ms=$elapsed why=${it.message}",
+                    "image failed token=$token path=${target.path} ms=$elapsed why=${failure.message}",
                 )
             }
-        loading = false
     }
 
     LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
 
+    // While a photo is open, the grid behind it must not keep decoding
+    // previews: on a 1.2 GHz core that contention is what turned an 800 ms
+    // photo into a 1.6 s one.
+    DisposableEffect(Unit) {
+        ThumbnailStore.enterInteractive()
+        onDispose { ThumbnailStore.exitInteractive() }
+    }
+
     fun step(delta: Int) {
         if (images.isEmpty()) return
         index = (index + delta).coerceIn(0, images.lastIndex)
+        barFocused = false
     }
 
-    BackHandler { onClose() }
+    fun toggleZoom() {
+        zoom = if (zoom > 1.01f) 1f else 2f
+        panX = 0f
+        panY = 0f
+    }
+
+    val barItems = listOf(
+        BarItem("ZOOM", if (zoom > 1.01f) "2×" else "1×"),
+        BarItem("DETAILS"),
+        BarItem("PREV"),
+        BarItem("NEXT"),
+        BarItem("CLOSE"),
+    )
+
+    fun runBarAction(i: Int) {
+        when (i) {
+            0 -> toggleZoom()
+            1 -> showInfo = !showInfo
+            2 -> step(-1)
+            3 -> step(1)
+            4 -> onClose()
+        }
+    }
+
+    BackHandler {
+        if (barFocused) barFocused = false else onClose()
+    }
 
     Box(
         Modifier
@@ -124,44 +191,53 @@ fun ImageViewer(
             .focusable()
             .onKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
-                when (event.key) {
-                    Key.DirectionCenter, Key.Enter -> {
-                        // OK toggles 1× / 2×; arrows pan while zoomed.
-                        zoom = if (zoom > 1.01f) 1f else 2f
-                        panX = 0f
-                        panY = 0f
-                        true
+                val repeat = event.nativeKeyEvent.repeatCount > 0
+
+                if (barFocused) {
+                    return@onKeyEvent when (event.key) {
+                        Key.DirectionLeft -> {
+                            barIndex = (barIndex - 1).coerceAtLeast(0)
+                            true
+                        }
+                        Key.DirectionRight -> {
+                            barIndex = (barIndex + 1).coerceAtMost(barItems.lastIndex)
+                            true
+                        }
+                        Key.DirectionUp -> {
+                            barFocused = false
+                            true
+                        }
+                        Key.DirectionCenter, Key.Enter -> {
+                            if (!repeat) runBarAction(barIndex)
+                            true
+                        }
+                        else -> false
                     }
-                    Key.DirectionLeft -> {
-                        if (zoom > 1.01f) panX += 96f else step(-1)
-                        true
-                    }
-                    Key.DirectionRight -> {
-                        if (zoom > 1.01f) panX -= 96f else step(1)
-                        true
-                    }
-                    Key.DirectionUp -> {
-                        if (zoom > 1.01f) panY += 96f
-                        true
-                    }
-                    Key.DirectionDown -> {
-                        if (zoom > 1.01f) panY -= 96f
-                        true
-                    }
-                    Key.ChannelUp -> {
-                        step(-1)
-                        true
-                    }
-                    Key.ChannelDown -> {
-                        step(1)
-                        true
-                    }
-                    Key.Menu -> {
-                        showInfo = !showInfo
-                        true
-                    }
-                    else -> false
                 }
+
+                when (event.key) {
+                    Key.DirectionCenter, Key.Enter -> toggleZoom()
+                    Key.DirectionLeft -> if (zoom > 1.01f) panX += 96f else step(-1)
+                    Key.DirectionRight -> if (zoom > 1.01f) panX -= 96f else step(1)
+                    // Not zoomed: DOWN is how the action bar is reached without a
+                    // MENU key. Zoomed: DOWN pans, so the bar is reachable again
+                    // once the photo is back at fit size.
+                    Key.DirectionDown -> {
+                        if (zoom > 1.01f) panY -= 96f else {
+                            barFocused = true
+                            barIndex = 0
+                        }
+                    }
+                    Key.DirectionUp -> if (zoom > 1.01f) panY += 96f
+                    Key.Menu -> {
+                        barFocused = true
+                        barIndex = 0
+                    }
+                    Key.ChannelUp -> step(-1)
+                    Key.ChannelDown -> step(1)
+                    else -> return@onKeyEvent false
+                }
+                true
             },
     ) {
         bitmap?.let { image ->
@@ -171,7 +247,7 @@ fun ImageViewer(
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(start = 40.dp, end = 40.dp, top = 62.dp, bottom = 52.dp)
+                    .padding(start = 40.dp, end = 40.dp, top = 58.dp, bottom = 92.dp)
                     .graphicsLayer(
                         scaleX = zoom,
                         scaleY = zoom,
@@ -185,7 +261,7 @@ fun ImageViewer(
             Modifier
                 .align(Alignment.TopStart)
                 .fillMaxWidth()
-                .padding(horizontal = 40.dp, vertical = 18.dp),
+                .padding(horizontal = 40.dp, vertical = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             BasicText(
@@ -195,6 +271,13 @@ fun ImageViewer(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (decodeMs > 0) {
+                BasicText(
+                    "${decodeMs} ms",
+                    style = VaultType.Mono.copy(color = Vault.TextMuted),
+                )
+                Spacer(Modifier.width(16.dp))
+            }
             BasicText(
                 "${index + 1} / ${images.size}",
                 style = VaultType.Micro.copy(color = Vault.TextMuted, letterSpacing = 1.2.sp),
@@ -231,29 +314,43 @@ fun ImageViewer(
             Column(
                 Modifier
                     .align(Alignment.BottomStart)
-                    .padding(start = 40.dp, bottom = 64.dp)
+                    .padding(start = 40.dp, bottom = 100.dp)
                     .background(Vault.Surface)
                     .padding(18.dp),
             ) {
                 MicroLabel("IMAGE", color = Vault.Accent)
                 Spacer(Modifier.height(10.dp))
                 FactRow("DECODED", "${image.width} × ${image.height}")
-                FactRow("SOURCE", row?.path.orEmpty())
-                FactRow("ZOOM", if (zoom <= 1.01f) "Fit" else "${zoom}×")
+                FactRow("ZOOM", if (zoom <= 1.01f) "Fit" else "${zoom.toInt()}×")
+                FactRow("PATH", row?.path.orEmpty())
             }
         }
 
-        Row(
+        Column(
             Modifier
                 .align(Alignment.BottomStart)
                 .fillMaxWidth()
-                .padding(horizontal = 40.dp, vertical = 20.dp),
-            horizontalArrangement = Arrangement.spacedBy(22.dp),
+                .padding(horizontal = 40.dp, vertical = 12.dp),
         ) {
-            MicroLabel("OK ZOOM")
-            MicroLabel("← → BROWSE")
-            MicroLabel("MENU DETAILS")
-            MicroLabel("BACK CLOSE")
+            if (!barFocused) {
+                Row(horizontalArrangement = Arrangement.spacedBy(22.dp)) {
+                    MicroLabel("OK ZOOM")
+                    MicroLabel("← → BROWSE")
+                    MicroLabel("▼ ACTIONS")
+                    MicroLabel("BACK CLOSE")
+                }
+                Spacer(Modifier.height(6.dp))
+            }
+            ActionBar(
+                items = barItems,
+                index = barIndex,
+                focused = barFocused,
+                onTap = { tapped ->
+                    barIndex = tapped
+                    barFocused = true
+                    runBarAction(tapped)
+                },
+            )
         }
     }
 }
@@ -287,7 +384,7 @@ private const val PLATFORM_JPEG_MIN_MEGAPIXELS = 8L
 /** Formats with no Rust decoder that the Android platform can still open. */
 private val PLATFORM_ONLY_EXT = setOf("heic", "heif")
 
-private fun decodeAny(path: String, maxDim: Int): Bitmap {
+private fun decodeAny(path: String, maxDim: Int, platformJpeg: Boolean): Bitmap {
     val extension = path.substringAfterLast('.', "").lowercase()
     return when {
         extension == "avif" -> AvifStill.decode(path, maxDim)
@@ -300,7 +397,7 @@ private fun decodeAny(path: String, maxDim: Int): Bitmap {
                 "This TV's ${extension.uppercase()} decoder rejected this file."
             )
         extension in RAW_EXT -> decodeRaw(path, maxDim)
-        extension in JPEG_EXT -> decodeJpeg(path, maxDim)
+        extension in JPEG_EXT -> decodeJpeg(path, maxDim, platformJpeg)
         else -> decodePacked(path, maxDim)
     }
 }
@@ -346,7 +443,7 @@ private fun decodeRaw(path: String, maxDim: Int): Bitmap {
     return orient(bitmap, orientation, maxDim)
 }
 
-private fun decodeJpeg(path: String, maxDim: Int): Bitmap {
+private fun decodeJpeg(path: String, maxDim: Int, platformJpeg: Boolean): Bitmap {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeFile(path, bounds)
     val megapixels = if (bounds.outWidth > 0) {
@@ -354,7 +451,7 @@ private fun decodeJpeg(path: String, maxDim: Int): Bitmap {
     } else {
         0L
     }
-    if (megapixels >= PLATFORM_JPEG_MIN_MEGAPIXELS) {
+    if (platformJpeg && megapixels >= PLATFORM_JPEG_MIN_MEGAPIXELS) {
         decodeJpegOnPlatform(path, maxDim, bounds)?.let { return it }
     }
     return decodePacked(path, maxDim)

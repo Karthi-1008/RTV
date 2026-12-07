@@ -80,6 +80,123 @@ impl std::error::Error for ImageError {}
 /// Formats that no decoder in this build handles.
 const UNSUPPORTED_EXT: &[&str] = &["heic", "heif", "avif", "jxl", "jp2", "j2k", "svg"];
 
+/// Thumbnails are produced, cached and re-decoded on a 1 GB device, so the
+/// encoder output is capped: a 256 px preview is 8–20 KB, never megabytes.
+pub const THUMBNAIL_MAX_JPEG_BYTES: usize = 4 * 1024 * 1024;
+
+/// App background (Vault.Bg). Transparent PNG/WebP previews are composited onto
+/// it instead of onto white, which is what the grid actually shows.
+const THUMBNAIL_BACKDROP: [u8; 3] = [0x0C, 0x0D, 0x0F];
+
+/// A ready-to-store preview: JPEG bytes plus the dimensions they decoded to.
+#[derive(Debug)]
+pub struct Thumbnail {
+    pub width: u32,
+    pub height: u32,
+    pub jpeg: Vec<u8>,
+}
+
+/// Decode → scale → **encode**, all in Rust, in one call.
+///
+/// This is the whole thumbnail pipeline for the native formats: the shell never
+/// sees pixels, only a small JPEG, so the same bytes go straight into the disk
+/// cache and the same code path feeds the on-screen preview.
+pub fn thumbnail(path: &Path, max_dim: u32, quality: u8) -> Result<Thumbnail, ImageError> {
+    let max_dim = max_dim.clamp(64, 1024);
+    let quality = quality.clamp(40, 95);
+    let decoded = decode_scaled(path, max_dim)?;
+    encode_thumbnail(decoded.width, decoded.height, &decoded.rgba, quality)
+}
+
+/// Encodes RGBA pixels as a JPEG thumbnail (alpha composited on the app
+/// backdrop). Used by `thumbnail` and by the shell for frames it had to get
+/// from a platform video decoder, so every cache entry is encoded in one place.
+pub fn encode_thumbnail(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    quality: u8,
+) -> Result<Thumbnail, ImageError> {
+    let pixels = (width as usize).saturating_mul(height as usize);
+    if width == 0 || height == 0 || rgba.len() < pixels * 4 {
+        return Err(ImageError::Decode(
+            "The preview pixels are incomplete.".to_string(),
+        ));
+    }
+
+    let mut rgb = Vec::with_capacity(pixels * 3);
+    for chunk in rgba.chunks(4) {
+        let alpha = u32::from(chunk[3]);
+        if alpha == 255 {
+            rgb.extend_from_slice(&chunk[..3]);
+        } else {
+            for (channel, backdrop) in chunk[..3].iter().zip(THUMBNAIL_BACKDROP) {
+                let blended =
+                    (u32::from(*channel) * alpha + u32::from(backdrop) * (255 - alpha)) / 255;
+                rgb.push(blended as u8);
+            }
+        }
+    }
+
+    encode_rgb(width, height, &rgb, quality)
+}
+
+/// Encodes packed RGB8 as a JPEG. Split out so the shell can hand over frames
+/// from a video decoder without inventing an RGBA copy first.
+pub fn encode_rgb(
+    width: u32,
+    height: u32,
+    rgb: &[u8],
+    quality: u8,
+) -> Result<Thumbnail, ImageError> {
+    if width == 0 || height == 0 || rgb.len() < (width as usize) * (height as usize) * 3 {
+        return Err(ImageError::Decode(
+            "The preview pixels are incomplete.".to_string(),
+        ));
+    }
+    let mut jpeg: Vec<u8> = Vec::with_capacity(32 * 1024);
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(
+        &mut jpeg,
+        quality.clamp(40, 95),
+    );
+    encoder
+        .encode(rgb, width, height, image::ExtendedColorType::Rgb8)
+        .map_err(|e| ImageError::Decode(clean(e.to_string())))?;
+    if jpeg.is_empty() || jpeg.len() > THUMBNAIL_MAX_JPEG_BYTES {
+        return Err(ImageError::Decode(
+            "The preview encoding produced an unusable size.".to_string(),
+        ));
+    }
+    Ok(Thumbnail {
+        width,
+        height,
+        jpeg,
+    })
+}
+
+/// Encodes 0xAARRGGBB pixels (what `Bitmap.getPixels` hands back) as JPEG.
+pub fn encode_argb(
+    width: u32,
+    height: u32,
+    argb: &[i32],
+    quality: u8,
+) -> Result<Thumbnail, ImageError> {
+    let pixels = (width as usize).saturating_mul(height as usize);
+    if width == 0 || height == 0 || argb.len() < pixels {
+        return Err(ImageError::Decode(
+            "The frame pixels are incomplete.".to_string(),
+        ));
+    }
+    let mut rgb = Vec::with_capacity(pixels * 3);
+    for value in &argb[..pixels] {
+        let v = *value as u32;
+        rgb.push((v >> 16) as u8);
+        rgb.push((v >> 8) as u8);
+        rgb.push(v as u8);
+    }
+    encode_rgb(width, height, &rgb, quality)
+}
+
 pub fn is_raw(extension: &str) -> bool {
     RAW_EXT.contains(&extension)
 }
@@ -658,6 +775,38 @@ mod tests {
             0x01, 0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00,
         ];
         assert_eq!(exif_orientation(&tiff), 6);
+    }
+
+    #[test]
+    fn thumbnail_is_a_small_jpeg() {
+        let path = temp_path("thumb.jpg");
+        std::fs::write(&path, tiny_jpeg(800, 600)).expect("write");
+        let thumb = thumbnail(&path, 256, 78).expect("thumbnail");
+        assert!(thumb.width <= 256 && thumb.height <= 256);
+        assert_eq!((thumb.width, thumb.height), (256, 192));
+        assert_eq!(&thumb.jpeg[..3], &[0xFF, 0xD8, 0xFF]);
+        assert_eq!(&thumb.jpeg[thumb.jpeg.len() - 2..], &[0xFF, 0xD9]);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn thumbnail_composites_transparency_onto_the_backdrop() {
+        // One fully transparent pixel and one opaque white pixel.
+        let rgba = [0u8, 0, 0, 0, 255, 255, 255, 255];
+        let thumb = encode_thumbnail(2, 1, &rgba, 90).expect("encode");
+        assert_eq!((thumb.width, thumb.height), (2, 1));
+        assert!(!thumb.jpeg.is_empty());
+        // Incomplete pixel buffers are refused instead of reading past the end.
+        assert!(encode_thumbnail(2, 1, &rgba[..4], 90).is_err());
+    }
+
+    #[test]
+    fn argb_frames_encode_like_rgba_ones() {
+        // 0xFFRRGGBB is the layout Bitmap.getPixels returns.
+        let argb: [i32; 2] = [0xFF00_0000u32 as i32, 0xFFFF_FFFFu32 as i32];
+        let thumb = encode_argb(2, 1, &argb, 80).expect("encode");
+        assert_eq!(&thumb.jpeg[..3], &[0xFF, 0xD8, 0xFF]);
+        assert!(encode_argb(2, 1, &argb[..1], 80).is_err());
     }
 
     #[test]

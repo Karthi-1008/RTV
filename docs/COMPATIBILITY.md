@@ -65,6 +65,58 @@ open are now handled inside the app:
 Rust remains the decoder for everything the platform cannot do (PNG, GIF, WebP,
 TIFF, BMP, ICO, TGA, PNM, DDS, HDR, EXR, QOI, text) and for all fallbacks.
 
+## Previews: who decodes and who encodes
+
+The grid and the list show a 320 px preview for every photo and video. The
+pipeline is deliberately Rust-first, with two measured exceptions.
+
+| Step | Owner | Why |
+|---|---|---|
+| Image decode + scale | **Rust** (`thumbnail`) | one JNI call returns finished pixels |
+| JPEG encode of every cache entry | **Rust** (`encode_rgb` / `encode_argb`) | one encoder, one output format, ~8–20 KB per preview |
+| Remote orientation | **Rust** reads EXIF, never decodes pixels | BitmapFactory ignores EXIF |
+| Photos ≥ 8 MP | platform NEON JPEG decoder, then Rust encodes | measured 2.5–4× faster: a 96 MP preview is 443 ms instead of 1962 ms |
+| Video frames | platform hardware decoder (`MediaMetadataRetriever`) | there is no software H.264/HEVC/AV1 decoder on this SoC that runs at any useful speed; the pixels are still encoded to JPEG by Rust |
+| AVIF | Rust parses the container, the TV's AV1 decoder renders it | Android 11 has no AVIF still decoder |
+
+Caching is two layers: an in-memory bitmap LRU (14 MB) and one JPEG per file
+under `cacheDir/thumbs` (capped at 192 MB, trimmed oldest-first). A warm
+scroll-back is 1–2 ms per tile.
+
+### Measured on the TV (cold cache, 320 px)
+
+```
+img_anim.gif         79 ms   rust
+img_lossy.webp      211 ms   rust
+h264_high_8mbps     262 ms   platform (video frame)
+heic_sample.heic    289 ms   platform decode -> rust encode
+camera_preview.cr2  328 ms   rust (embedded JPEG preview)
+hevc_main10_1080p   341 ms   platform (video frame)
+img_100mp.jpg       443 ms   platform decode -> rust encode   (was 1962 ms)
+pil_phone_12mp.jpg  448 ms   platform decode -> rust encode   (was 611 ms)
+av1_720p.mp4       1159 ms   platform (software AV1 decoder)
+avif_sample.avif   1187 ms   platform AV1 still decoder
+mpeg4_asp.avi         —      extractor returns no frame: glyph placeholder
+```
+
+The same 12 files in the second pass: **1–2 ms each** (memory LRU).
+
+Two files stay above one second, both only on their first appearance: a 720p
+AV1 video frame (software decoder) and an AVIF still. Both are then served from
+the disk cache.
+
+### What is still slow, and why not "just decode in Rust"
+
+Realtime software video decoding does not exist on this hardware: a scalar
+H.264/HEVC/AV1 decoder at 1080p on a 1.2 GHz ARMv7 core is an order of magnitude
+short of 30 fps, and the TV has 939 MB of RAM with `low_ram=true`. The hardware
+decoder is used for playback and for the single frames that become thumbnails;
+Rust owns everything else. Video decoding "in Rust" would make playback worse,
+not better.
+
+While a photo or video is open full screen, preview requests are paused so the
+grid behind it cannot steal CPU from the thing being watched.
+
 ## Measuring it yourself
 
 ```bash

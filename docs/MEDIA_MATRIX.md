@@ -120,6 +120,38 @@ this hybrid is the only path that works on this unit.
 | 3000-line log | 126 pages, paging verified (`v15_biglog_p2.png`) |
 | PDF / archive / APK | Not opened as text; details sheet instead |
 
+## Thumbnails and decode speed (measured on this TV)
+
+All previews are 320 px, cold cache, one file at a time:
+
+| File | Class | Time | Who produced the pixels |
+|---|---|---|---|
+| `img_anim.gif` | image | 79 ms | Rust |
+| `img_lossy.webp` | image | 211 ms | Rust |
+| `h264_high_8mbps.mp4` | video | 262 ms | platform decoder → Rust JPEG |
+| `heic_sample.heic` | image | 289 ms | platform → Rust JPEG |
+| `camera_preview.cr2` | RAW | 328 ms | Rust (embedded preview) |
+| `hevc_main10_1080p.mkv` | video | 341 ms | platform decoder → Rust JPEG |
+| `img_100mp.jpg` | image | 443 ms | platform → Rust JPEG (Rust alone: 1962 ms) |
+| `pil_phone_12mp.jpg` | image | 448 ms | platform → Rust JPEG (Rust alone: 611 ms) |
+| `av1_720p.mp4` | video | 1159 ms | platform (software AV1) |
+| `avif_sample.avif` | image | 1187 ms | Rust container → platform AV1 |
+| `mpeg4_asp.avi` | video | — | extractor returns no frame |
+
+Second pass over the same 12 files: **1–2 ms each** (memory LRU). Disk cache
+holds one 8–20 KB JPEG per file.
+
+Full-screen viewer on the same unit:
+
+| File | Result | Time |
+|---|---|---|
+| `img_100mp.jpg` | 1280×853 | 1082 ms |
+| `avif_sample.avif` | 656×369 | 713 ms |
+| `camera_preview.cr2` | 960×1280 | 366 ms |
+
+The 96 MP file is the slowest photo on the unit and sits at about one second;
+the same file needed 2.5 s before the platform fast path was added.
+
 ## Subtitles
 
 Sidecar `.srt` / `.ass` / `.vtt` load with the video. Embedded tracks and

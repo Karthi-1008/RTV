@@ -35,6 +35,18 @@ object NativeBridge {
     /** EXIF orientation 1–8 without decoding pixels; 1 when absent. */
     external fun imageOrientation(path: String): Int
 
+    /**
+     * Decode → scale → JPEG-encode in Rust, in one call.
+     * Packed [w][h][JPEG bytes]; [0][0][message] on failure.
+     */
+    external fun thumbnailImage(path: String, maxDim: Int, quality: Int): ByteArray?
+
+    /**
+     * JPEG-encode 0xAARRGGBB pixels in Rust: [w][h][JPEG bytes].
+     * Used for frames that a platform video decoder had to produce.
+     */
+    external fun encodeJpeg(width: Int, height: Int, pixels: IntArray, quality: Int): ByteArray?
+
     /** True when this filename opens in the text viewer; list lives in Rust. */
     external fun isTextName(name: String): Boolean
 

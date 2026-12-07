@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.vaultline.core.NativeBridge
 import dev.vaultline.tv.data.FileRow
+import dev.vaultline.tv.data.SettingsStore
 import dev.vaultline.tv.data.SortKey
 import dev.vaultline.tv.data.StatInfo
 import dev.vaultline.tv.data.StorageRepository
@@ -61,18 +62,18 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private enum class Zone { Rail, Content }
+private enum class Zone { Rail, Content, Bar }
 
 private data class LoadError(val code: String, val message: String)
-
-private data class BrowserAction(val label: String, val value: String, val run: () -> Unit)
 
 @Composable
 fun BrowserScreen(
     repo: StorageRepository,
+    settings: SettingsStore,
     initialPath: String?,
     initialPlay: String? = null,
     sessionToken: String = "",
+    openSettingsOnStart: Boolean = false,
     onExit: () -> Unit,
 ) {
     var volumes by remember { mutableStateOf<List<VolumeInfo>>(emptyList()) }
@@ -82,14 +83,14 @@ fun BrowserScreen(
     var selected by remember { mutableIntStateOf(0) }
     var railIndex by remember { mutableIntStateOf(0) }
     var zone by remember { mutableStateOf(Zone.Content) }
-    var mode by remember { mutableStateOf(ViewMode.Grid) }
-    var sortKey by remember { mutableStateOf(SortKey.Name) }
-    var sortDesc by remember { mutableStateOf(false) }
+    var mode by remember { mutableStateOf(settings.current.value.layout) }
+    var sortKey by remember { mutableStateOf(settings.current.value.sort) }
+    var sortDesc by remember { mutableStateOf(settings.current.value.sortDesc) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<LoadError?>(null) }
     var refreshToken by remember { mutableIntStateOf(0) }
-    var showActions by remember { mutableStateOf(false) }
-    var actionIndex by remember { mutableIntStateOf(0) }
+    var barIndex by remember { mutableIntStateOf(0) }
+    var showSettings by remember { mutableStateOf(openSettingsOnStart) }
     var detailsFor by remember { mutableStateOf<FileRow?>(null) }
     var photoSet by remember { mutableStateOf<List<FileRow>?>(null) }
     var photoStart by remember { mutableIntStateOf(0) }
@@ -245,25 +246,58 @@ fun BrowserScreen(
         selected = 0
     }
 
-    val actions: List<BrowserAction> = listOf(
-        BrowserAction("Sort by", sortKey.label) { sortKey = sortKey.next() },
-        BrowserAction("Order", if (sortDesc) "Descending" else "Ascending") { sortDesc = !sortDesc },
-        BrowserAction("Layout", if (mode == ViewMode.Grid) "Grid" else "List") {
-            mode = if (mode == ViewMode.Grid) ViewMode.List else ViewMode.Grid
-        },
-        BrowserAction("Rescan", "Reload this folder") { refreshToken += 1 },
-        BrowserAction("Storage", volume?.label ?: "None") {
-            zone = Zone.Rail
-            showActions = false
-        },
+    val barItems = listOf(
+        BarItem("UP"),
+        BarItem("SORT", sortKey.label),
+        BarItem("ORDER", if (sortDesc) "DESC" else "ASC"),
+        BarItem("LAYOUT", if (mode == ViewMode.Grid) "GRID" else "LIST"),
+        BarItem("RESCAN"),
+        BarItem("SETTINGS"),
     )
+
+    // Everything the remote's missing MENU key used to open is a button now, so
+    // these also have to persist: the bar and Settings write the same state.
+    fun commitBrowsing() {
+        settings.set { it.copy(layout = mode, sort = sortKey, sortDesc = sortDesc) }
+    }
+
+    fun runBarAction(i: Int) {
+        when (i) {
+            0 -> if (!goUp()) confirmExit = true
+            1 -> {
+                sortKey = sortKey.next()
+                commitBrowsing()
+            }
+            2 -> {
+                sortDesc = !sortDesc
+                commitBrowsing()
+            }
+            3 -> {
+                mode = if (mode == ViewMode.Grid) ViewMode.List else ViewMode.Grid
+                commitBrowsing()
+            }
+            4 -> refreshToken += 1
+            5 -> showSettings = true
+        }
+    }
+
+    fun syncFromSettings() {
+        val saved = settings.current.value
+        if (saved.layout != mode) mode = saved.layout
+        if (saved.sort != sortKey) sortKey = saved.sort
+        if (saved.sortDesc != sortDesc) sortDesc = saved.sortDesc
+    }
 
     BackHandler {
         when {
+            showSettings -> {
+                showSettings = false
+                syncFromSettings()
+            }
             textFile != null -> textFile = null
             detailsFor != null -> detailsFor = null
-            showActions -> showActions = false
             confirmExit -> confirmExit = false
+            zone == Zone.Bar -> zone = Zone.Content
             zone == Zone.Rail -> zone = Zone.Content
             !goUp() -> confirmExit = true
         }
@@ -305,22 +339,26 @@ fun BrowserScreen(
                 }
             }
 
-            if (showActions) {
+            if (zone == Zone.Bar) {
                 return when (event.key) {
-                    Key.DirectionUp -> {
-                        actionIndex = (actionIndex - 1).coerceAtLeast(0)
+                    Key.DirectionLeft -> {
+                        barIndex = (barIndex - 1).coerceAtLeast(0)
                         true
                     }
-                    Key.DirectionDown -> {
-                        actionIndex = (actionIndex + 1).coerceAtMost(actions.lastIndex)
+                    Key.DirectionRight -> {
+                        barIndex = (barIndex + 1).coerceAtMost(barItems.lastIndex)
+                        true
+                    }
+                    Key.DirectionUp -> {
+                        zone = Zone.Content
                         true
                     }
                     Key.DirectionCenter, Key.Enter -> {
-                        if (!repeat) actions.getOrNull(actionIndex)?.run?.invoke()
+                        if (!repeat) runBarAction(barIndex)
                         true
                     }
                     Key.Menu -> {
-                        showActions = false
+                        zone = Zone.Content
                         true
                     }
                     else -> false
@@ -338,11 +376,22 @@ fun BrowserScreen(
                     true
                 }
                 Key.DirectionDown -> {
+                    val step = if (mode == ViewMode.Grid) columns else 1
                     if (zone == Zone.Rail) {
-                        railIndex = (railIndex + 1).coerceAtMost(volumes.lastIndex.coerceAtLeast(0))
+                        if (railIndex < volumes.lastIndex) {
+                            railIndex += 1
+                        } else {
+                            // Past the last volume the D-pad lands on the action
+                            // bar: that is the only way to reach it on a remote
+                            // with no MENU key.
+                            zone = Zone.Bar
+                            barIndex = 0
+                        }
+                    } else if (selected + step > rows.lastIndex) {
+                        zone = Zone.Bar
+                        barIndex = 0
                     } else {
-                        selected = (selected + if (mode == ViewMode.Grid) columns else 1)
-                            .coerceAtMost(rows.lastIndex.coerceAtLeast(0))
+                        selected = (selected + step).coerceAtMost(rows.lastIndex.coerceAtLeast(0))
                     }
                     true
                 }
@@ -374,8 +423,9 @@ fun BrowserScreen(
                     true
                 }
                 Key.Menu -> {
-                    showActions = true
-                    actionIndex = 0
+                    // Still accepted when a remote does send it.
+                    zone = Zone.Bar
+                    barIndex = 0
                     true
                 }
                 Key.ChannelUp -> {
@@ -456,6 +506,8 @@ fun BrowserScreen(
                                     row = rows[index],
                                     focused = zone == Zone.Content && selected == index,
                                     stat = stats[rows[index].path],
+                                    thumbs = settings.current.value.thumbnails,
+                                    quality = settings.current.value.thumbnailQuality,
                                 )
                             }
                         }
@@ -466,11 +518,23 @@ fun BrowserScreen(
                             state = listState,
                             dateFormat = dateFormat,
                             stats = stats,
+                            thumbs = settings.current.value.thumbnails,
+                            quality = settings.current.value.thumbnailQuality,
                         )
                     }
                 }
             }
 
+            ActionBar(
+                items = barItems,
+                index = barIndex,
+                focused = zone == Zone.Bar,
+                onTap = { tapped ->
+                    barIndex = tapped
+                    zone = Zone.Bar
+                    runBarAction(tapped)
+                },
+            )
             Hairline()
             StatusStrip(
                 rows = rows,
@@ -480,16 +544,16 @@ fun BrowserScreen(
                 nativeMs = nativeMs,
                 wallMs = wallMs,
                 readOnly = volume?.readOnly == true,
+                showTimings = settings.current.value.showTimings,
             )
         }
 
-        if (showActions) {
-            ActionsOverlay(
-                actions = actions,
-                index = actionIndex,
-                onPick = { index ->
-                    actionIndex = index
-                    actions[index].run()
+        if (showSettings) {
+            SettingsScreen(
+                store = settings,
+                onClose = {
+                    showSettings = false
+                    syncFromSettings()
                 },
             )
         }
@@ -511,12 +575,19 @@ fun BrowserScreen(
                 images = gallery,
                 startIndex = photoStart,
                 token = sessionToken,
+                maxDim = settings.current.value.photoMaxDim,
+                platformJpeg = settings.current.value.platformJpeg,
                 onClose = { photoSet = null },
             )
         }
 
         playingFile?.let { file ->
-            VideoPlayer(file = file, onClose = { playingFile = null }, token = sessionToken)
+            VideoPlayer(
+                file = file,
+                onClose = { playingFile = null },
+                token = sessionToken,
+                resumeVideos = settings.current.value.resumeVideo,
+            )
         }
 
         textFile?.let { file ->
@@ -545,30 +616,58 @@ private fun TopBar(crumbs: String, subtitle: String) {
 }
 
 @Composable
-private fun GridCell(row: FileRow, focused: Boolean, stat: StatInfo?) {
-    FocusFrame(focused, Modifier.height(178.dp).fillMaxWidth()) {
-        Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 12.dp)) {
-            Glyph(
-                row.cls,
-                Modifier.size(32.dp),
-                tint = if (focused) Vault.Accent else Vault.TextSecondary,
-            )
-            Spacer(Modifier.height(10.dp))
-            BasicText(
-                row.name,
-                style = VaultType.Body.copy(color = Vault.TextPrimary),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.weight(1f))
-            val size = stat?.size ?: if (row.metaLoaded) row.size else null
-            BasicText(
-                if (row.isDir || size == null) row.classLabel
-                else "${row.classLabel}  ·  ${bytes(size)}",
-                style = VaultType.Micro.copy(color = Vault.TextMuted, letterSpacing = 0.6.sp),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+private fun GridCell(
+    row: FileRow,
+    focused: Boolean,
+    stat: StatInfo?,
+    thumbs: Boolean,
+    quality: Int,
+) {
+    FocusFrame(focused, Modifier.height(202.dp).fillMaxWidth()) {
+        Column(Modifier.fillMaxSize()) {
+            // The preview owns the top of the cell: a folder of photos is scanned
+            // by picture, not by filename, on a 10-foot screen.
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(108.dp)
+                    .background(Vault.SurfaceSunken),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (row.cls == "image" || row.cls == "video") {
+                    FileThumb(
+                        path = row.path,
+                        cls = row.cls,
+                        enabled = thumbs,
+                        quality = quality,
+                        focused = focused,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Glyph(
+                        row.cls,
+                        Modifier.size(34.dp),
+                        tint = if (focused) Vault.Accent else Vault.TextSecondary,
+                    )
+                }
+            }
+            Column(Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 9.dp)) {
+                BasicText(
+                    row.name,
+                    style = VaultType.Body.copy(color = Vault.TextPrimary),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.weight(1f))
+                val size = stat?.size ?: if (row.metaLoaded) row.size else null
+                BasicText(
+                    if (row.isDir || size == null) row.classLabel
+                    else "${row.classLabel}  ·  ${bytes(size)}",
+                    style = VaultType.Micro.copy(color = Vault.TextMuted, letterSpacing = 0.6.sp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
@@ -581,6 +680,8 @@ private fun LazyColumnRows(
     state: androidx.compose.foundation.lazy.LazyListState,
     dateFormat: SimpleDateFormat,
     stats: Map<String, StatInfo>,
+    thumbs: Boolean,
+    quality: Int,
 ) {
     androidx.compose.foundation.lazy.LazyColumn(
         state = state,
@@ -604,11 +705,31 @@ private fun LazyColumnRows(
                     .padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Glyph(
-                    row.cls,
-                    Modifier.size(18.dp),
-                    tint = if (isFocused) Vault.Accent else Vault.TextSecondary,
-                )
+                if (row.cls == "image" || row.cls == "video") {
+                    Box(
+                        Modifier
+                            .width(46.dp)
+                            .height(30.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(Vault.SurfaceSunken),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        FileThumb(
+                            path = row.path,
+                            cls = row.cls,
+                            enabled = thumbs,
+                            quality = quality,
+                            focused = isFocused,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                } else {
+                    Glyph(
+                        row.cls,
+                        Modifier.size(18.dp),
+                        tint = if (isFocused) Vault.Accent else Vault.TextSecondary,
+                    )
+                }
                 Spacer(Modifier.width(12.dp))
                 BasicText(
                     row.name,
@@ -722,6 +843,7 @@ private fun StatusStrip(
     nativeMs: Int,
     wallMs: Int,
     readOnly: Boolean,
+    showTimings: Boolean,
 ) {
     val facts = when {
         loading -> "Reading folder…"
@@ -751,66 +873,15 @@ private fun StatusStrip(
             MicroLabel("READ-ONLY DRIVE", color = Vault.AccentDim)
             Spacer(Modifier.width(18.dp))
         }
-        if (!loading && rows.isNotEmpty()) {
+        if (showTimings && !loading && rows.isNotEmpty()) {
             BasicText(
-                "core ${nativeMs}ms",
+                "core ${nativeMs}ms · ${wallMs}ms",
                 style = VaultType.Mono.copy(color = Vault.TextMuted.copy(alpha = 0.8f)),
                 maxLines = 1,
             )
             Spacer(Modifier.width(16.dp))
         }
-        MicroLabel("OK OPEN   MENU   BACK")
-    }
-}
-
-@Composable
-private fun ActionsOverlay(actions: List<BrowserAction>, index: Int, onPick: (Int) -> Unit) {
-    Box(Modifier.fillMaxSize().background(Color(0xB3000000))) {
-        Column(
-            Modifier
-                .align(Alignment.CenterEnd)
-                .padding(end = Vault.Gutter, top = 60.dp, bottom = 60.dp)
-                .width(360.dp)
-                .background(Vault.Surface)
-                .border(1.dp, Vault.Hairline)
-                .padding(18.dp),
-        ) {
-            MicroLabel("ACTIONS", color = Vault.Accent)
-            Spacer(Modifier.height(14.dp))
-            actions.forEachIndexed { i, action ->
-                val focused = i == index
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(56.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(if (focused) Vault.SurfaceRaised else Color.Transparent)
-                        .border(
-                            if (focused) 2.dp else 0.dp,
-                            if (focused) Vault.Accent else Color.Transparent,
-                            RoundedCornerShape(2.dp),
-                        )
-                        .padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    BasicText(
-                        action.label,
-                        Modifier.weight(1f),
-                        style = VaultType.Body.copy(color = Vault.TextPrimary),
-                    )
-                    BasicText(
-                        action.value,
-                        style = VaultType.Meta.copy(color = if (focused) Vault.Accent else Vault.TextSecondary),
-                    )
-                }
-                Spacer(Modifier.height(2.dp))
-            }
-            Spacer(Modifier.height(14.dp))
-            BasicText(
-                "OK applies · BACK closes",
-                style = VaultType.Micro.copy(color = Vault.TextMuted, letterSpacing = 1.2.sp),
-            )
-        }
+        MicroLabel("OK OPEN   ▼ ACTIONS   BACK")
     }
 }
 

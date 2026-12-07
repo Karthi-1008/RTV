@@ -1,6 +1,6 @@
 # STATUS — Vaultline
 
-Updated 2026-12-06. Target device: TCL C06, MStar MT5867, Android 11, 720p, 1 GB RAM,
+Updated 2026-12-07. Target device: TCL C06, MStar MT5867, Android 11, 720p, 1 GB RAM,
 **armeabi-v7a only** (see `docs/DEVICE_REPORT.md`).
 
 ## Verified on the physical TV
@@ -10,11 +10,19 @@ Updated 2026-12-06. Target device: TCL C06, MStar MT5867, Android 11, 720p, 1 GB
 | Signed release APK installs and launches from LEANBACK_LAUNCHER | `recon/shots/v2_browse.png` |
 | Rust core reached over JNI (version + JSON listing) | status strip shows native `core` timing; `v1.png` |
 | Browse internal storage and the NTFS stick through real paths | `v1.png`, `v7_usb.png` |
-| D-pad: focus move, open folder, BACK, MENU overlay | `v2_browse.png` → `v2_entered.png` → `v2_actions.png` |
+| D-pad: focus move, open folder, BACK | `v2_browse.png` → `v2_entered.png` |
+| **Action bar replaces the MENU key** (arrows + OK only) | LEFT to the rail, DOWN onto the bar, RIGHT×2, OK toggled ASC→DESC and the subtitle changed to `NAME ↓`; RIGHT, OK switched LIST→GRID |
+| **Photo/video thumbnails** in grid and list | every visible cell had real pixel variance (stddev 27–97) and `thumb token=` logs show decoded sizes; 12 files cold in 3.9 s, warm pass 1–2 ms per tile |
+| Thumbnail disk cache | settings reported `32 files · 425 KB`; OK on the row cleared it to `0 files · Empty` |
+| **Settings page**: values apply + persist | RIGHT changed Layout Grid→List, BACK showed `LIST · NAME`, force-stop + relaunch still `LIST` |
+| Image viewer action bar (ZOOM/DETAILS/PREV/NEXT/CLOSE) | DOWN from fit opens the bar; DETAILS showed the IMAGE panel |
+| Video player action bar (PLAY/−10s/+10s/INFO/CLOSE) | two DOWNs from playback focus the bar; labels present in the view tree |
+| Deep-link extras while the app is running | second `am start --es path …` recreated the activity and navigated (was silently ignored under `singleTask`) |
 | Grid and dense list modes, sort by name/size/date/type | `v3_list.png` (natural order `clip2` before `clip10`) |
 | Unicode names render (Tamil, Arabic, emoji) and truncate cleanly | `v3_list.png` |
 | Batched metadata for the visible window | sizes appear in grid, `v5_10k_warm.png` |
 | Image viewer with Rust decode, OK=2× zoom, D-pad pan, next/prev | `v6_image.png`, `v6_image_zoom.png` |
+| 96 MP JPEG opens at 1280×853 in 1082 ms; AVIF 656×369 in 713 ms; RAW 960×1280 in 366 ms | logcat `image token=p3/a3/r3` |
 | 20 MP camera JPEG opens (scaled JPEG decode, EXIF orientation) | `recon/shots/v11_20mp.png`, decode log 1280×853 in 869 ms |
 | Unsupported codec gets a specific message, not a raw Media3 dump | 10-bit H.264 → “High 10, decoder is 8-bit only” (`v10_tenbit.png`) |
 | Text preview: UTF-8, UTF-16, 126-page log, binary refusal | `v15_text_md.png`, `v15_utf16.png`, `v15_biglog_p2.png`, `v15_binary.png` |
@@ -75,15 +83,22 @@ Other measured facts:
 | P0 Recon + hello-world on TV | **Done** |
 | P1 Foundations (workspace, FFI, build, design tokens) | **Done**, ADR-001 spike still open |
 | P2 Browse (internal + OS-mounted USB, sort, views, focus, text preview) | **Partial** — browsing and text preview work; search UI, watchers and index not built |
-| P3 Images | **Partial** — viewer + decode: any-resolution JPEG (scaled, platform fast path ≥ 8 MP), EXIF orientation, PNG/GIF/WebP/BMP/ICO/TGA/PNM/DDS/HDR/EXR/QOI up to 24 MP whole-decode, HEIC through the platform decoder, AVIF through the platform AV1 decoder, RAW through its embedded preview; no thumbnails, no cache, no JXL/JP2/SVG |
+| P3 Images | **Partial** — viewer + decode: any-resolution JPEG (scaled, platform fast path ≥ 8 MP), EXIF orientation, PNG/GIF/WebP/BMP/ICO/TGA/PNM/DDS/HDR/EXR/QOI up to 24 MP whole-decode, HEIC through the platform decoder, AVIF through the platform AV1 decoder, RAW through its embedded preview, **thumbnails in grid and list with a Rust decode+Rust JPEG encode pipeline and a memory + disk cache**; no JXL/JP2/SVG |
 | P4 Video | **Partial** — Media3 hardware playback with decoder fallback, resume, seek, sidecar subtitles, codec-specific failure messages, 41-file measured matrix; HEVC Main10/AV1/VP9/MPEG-2/AVI verified; H.264 10-bit and 4:2:2 are hardware gaps; no HDR verification |
 | P5 Raw USB (Tier 2) | **Not started** — NTFS is read through the kernel's read-only mount |
 | P6 File operations | **Not started** |
-| P7 Polish | **Not started** |
+| P7 Polish | **Partial** — settings page (layout/sort/thumbnails/detail/quality/JPEG path/resume/timings/cache/reset) and the on-screen action bar that removes the MENU requirement are done; baseline profile, TalkBack and 1-hour soak are not |
 
 ## Explicit gaps (do not assume these work)
 
-- Thumbnails, blurhash placeholders, on-disk thumbnail cache, video keyframe thumbs.
+- Video thumbnails use the platform extractor, not Rust: this SoC has no usable
+  software video decoder. AVI/MPEG-4 ASP returns no frame at all on this TV's
+  `MediaMetadataRetriever`, so those tiles show the film glyph.
+- AV1 video frames and AVIF stills need ~1.15 s for their first preview (software
+  decoder); they are cached afterwards. Every other preview is under 0.5 s.
+- Blurhash/skeleton placeholders while a preview decodes.
+- The `img.tiff` fixture (a 32-bit TIFF the `tiff` crate rejects) has no
+  preview or full decode; `pil_16bit.tiff` and `pil_rgb.tiff` both work.
 - JPEG XL, JPEG 2000, SVG. HEIC works through the Android platform decoder,
   and AVIF through the platform AV1 decoder, not Rust.
 - RAW is shown from its embedded camera JPEG (what the camera LCD shows). Full
@@ -110,13 +125,11 @@ Other measured facts:
 
 1. Cut the 10k end-to-end cost from 252–340 ms to under 200 ms (compact payload or
    columnar names instead of one JSON string of 10k objects).
-2. Thumbnail pipeline (Rust decode to 256 px, priority queue by visibility,
-   disk LRU cache) and wire it into the grid for images and video keyframes.
-3. Search UI on top of the existing native search; then `core-index`.
-4. Media probing + `MEDIA_MATRIX.md` from real runs on this TV.
-5. Tier 2 USB read path (exFAT first — the OS cannot mount it here).
-6. File operations with progress, cancel, resume.
-7. Polish: baseline profile for cold start, TalkBack, banner/size trimming.
+2. Search UI on top of the existing native search; then `core-index`.
+3. Media probing + `MEDIA_MATRIX.md` from real runs on this TV.
+4. Tier 2 USB read path (exFAT first — the OS cannot mount it here).
+5. File operations with progress, cancel, resume.
+6. Polish: baseline profile for cold start, TalkBack, banner/size trimming.
 
 ## Open risks
 
