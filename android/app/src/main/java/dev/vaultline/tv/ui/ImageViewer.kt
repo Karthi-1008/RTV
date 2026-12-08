@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.vaultline.core.NativeBridge
 import dev.vaultline.tv.core.AvifStill
+import dev.vaultline.tv.core.HiddenWebAvif
 import dev.vaultline.tv.core.MediaFormats
 import dev.vaultline.tv.core.ThumbnailStore
 import dev.vaultline.tv.data.FileRow
@@ -386,8 +387,11 @@ private fun decodeAny(path: String, maxDim: Int, platformJpeg: Boolean): Bitmap 
     return when (MediaFormats.decodeRoute(path)) {
         MediaFormats.DecodeRoute.Avif -> AvifStill.decode(path, maxDim)
             ?: decodeOnPlatform(path, maxDim)
+            ?: HiddenWebAvif.decode(path, maxDim)
             ?: throw IllegalStateException(
-                AvifStill.lastError ?: "This AVIF could not be decoded on this TV."
+                listOfNotNull(AvifStill.lastError, HiddenWebAvif.lastError)
+                    .joinToString(" ")
+                    .ifBlank { "This AVIF could not be decoded on this TV." }
             )
         MediaFormats.DecodeRoute.PlatformImage -> decodeOnPlatform(path, maxDim)
             ?: throw IllegalStateException(

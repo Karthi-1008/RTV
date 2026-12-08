@@ -22,7 +22,7 @@ import java.nio.ByteOrder
  */
 object AvifStill {
     private const val TIMEOUT_US = 10_000L
-    private const val BUDGET_MS = 20_000L
+    private const val BUDGET_MS = 4_000L
 
     /** Decodes an AVIF, or returns null with the reason in [lastError]. */
     fun decode(path: String, maxDim: Int): Bitmap? {

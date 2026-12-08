@@ -4,5 +4,12 @@
 -keep class dev.vaultline.core.NativeBridge { *; }
 -keepclasseswithmembernames class * { native <methods>; }
 
+# The AVIF fallback's bridge is called by name from JavaScript in the hidden
+# WebView page, so R8 must not rename its methods away.
+-keepattributes JavascriptInterface
+-keepclassmembers class dev.vaultline.tv.core.HiddenWebAvif$Bridge {
+    @android.webkit.JavascriptInterface <methods>;
+}
+
 # Compose keeps its own consumer rules; nothing else is reflected over.
 -dontwarn org.jetbrains.annotations.**

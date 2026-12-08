@@ -19,7 +19,9 @@ Updated 2026-12-07. Target device: TCL C06, MStar MT5867, Android 11, 720p, 1 GB
 | Memory while browsing | 55.5 MB PSS idle → 81.2 MB after the 43-file grid → 87.2 MB with `img_100mp.jpg` open; caches trimmed 14→10 MB (previews) and 16→12 MB (viewer) |
 | **Settings page**: values apply + persist | RIGHT changed Layout Grid→List, BACK showed `LIST · NAME`, force-stop + relaunch still `LIST` |
 | Image viewer action bar (ZOOM/DETAILS/PREV/NEXT/CLOSE) | DOWN from fit opens the bar; DETAILS showed the IMAGE panel |
-| **AVIF above the AV1 decoder's size** | 1920×1080 opens (1346 ms); 2048×1536 refused in 76 ms, 4000×6000 in 335 ms, both naming the size, the 1920×1088 limit and the `ffmpeg` line; the same 4000×6000 picture as JPEG opens in 667 ms |
+| **AVIF above the AV1 decoder's size** | 1920×1080 opens (1346 ms); 2048×1536 refused in 76 ms and 4000×6000 in 335 ms, both naming the size, the 1920×1088 limit and the `ffmpeg` line; the same 4000×6000 picture as JPEG opens in 667 ms |
+| **AVIF rescued by a hidden WebView** | the same 4000×6000 AVIF opens at 853×1280 in 7798 ms cold (page load 0.9 s, AV1 decode 2026 ms, canvas + WebP 3717 ms) and 1481 ms / 673 ms on the next two WebView opens in the same session; four AVIFs stepped with NEXT, no crash and no renderer kill |
+| **AVIF fallback costs memory** | 51.9 MB PSS with the app on a folder and no WebView ever created → 104.7 MB after a WebView decode (delta 52.8 MB); `avif web release` logs 30 s after the last decode, but the Chromium sandboxed renderer is still resident two minutes later |
 | Video player action bar (PLAY/−10s/+10s/INFO/CLOSE) | two DOWNs from playback focus the bar; labels present in the view tree |
 | Deep-link extras while the app is running | second `am start --es path …` recreated the activity and navigated (was silently ignored under `singleTask`) |
 | Grid and dense list modes, sort by name/size/date/type | `v3_list.png` (natural order `clip2` before `clip10`) |

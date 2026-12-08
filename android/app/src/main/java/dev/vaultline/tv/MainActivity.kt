@@ -1,5 +1,6 @@
 package dev.vaultline.tv
 
+import android.content.ComponentCallbacks2
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -11,6 +12,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
+import dev.vaultline.tv.core.HiddenWebAvif
 import dev.vaultline.tv.core.ImageBench
 import dev.vaultline.tv.core.ThumbBench
 import dev.vaultline.tv.core.ThumbnailStore
@@ -50,6 +52,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         repo = StorageRepository(applicationContext)
         ThumbnailStore.init(applicationContext)
+        HiddenWebAvif.init(applicationContext)
         val settings = SettingsStore(applicationContext)
         allFilesGranted.value = repo.hasAllFiles()
 
@@ -99,6 +102,12 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         recreate()
+    }
+
+    /** Drops the hidden AVIF WebView's Chromium renderer under memory pressure. */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) HiddenWebAvif.release()
     }
 
     override fun onResume() {
