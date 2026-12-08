@@ -41,26 +41,28 @@ object MediaFormats {
     /**
      * Image formats allowed a preview. Measured cold previews on the TV:
      * JPEG 100–450 ms, PNG ~200 ms, GIF 79 ms, WebP 211 ms, HEIC 289 ms,
-     * RAW 328 ms. AVIF (~1.2 s) and TIFF (unsupported by the decoder) are
-     * deliberately absent.
+     * RAW 328 ms, AVIF ~1–1.5 s through the AV1 decoder or the hidden
+     * WebView. TIFF is absent because the decoder rejects the file.
      */
     val THUMB_IMAGE_EXT: Set<String> =
-        JPEG_EXT + setOf("png", "gif", "webp", "bmp") + PLATFORM_IMAGE_EXT + RAW_EXT
+        JPEG_EXT + setOf("png", "gif", "webp", "bmp", "tif", "tiff") + PLATFORM_IMAGE_EXT + RAW_EXT
 
     /**
      * Video containers allowed a preview. H.264 262 ms and HEVC 341 ms through
-     * the hardware decoder; AVI produced no frame at all, so it is absent.
-     * A codec-level rejection (AV1) is caught in [ThumbnailStore] and cached
-     * as "no preview" rather than retried.
+     * the hardware decoder. AVI/MPG/MXF are read by [VideoFrame] when the
+     * platform retriever returns nothing for them. A codec-level rejection
+     * (AV1) is caught in [ThumbnailStore] and cached as "no preview" rather
+     * than retried.
      */
     val THUMB_VIDEO_EXT = setOf(
         "mp4", "m4v", "mov", "mkv", "webm", "3gp", "3g2", "ts", "m2ts", "mts", "flv", "wmv",
+        "avi", "mpg", "mpeg", "mxf",
     )
 
     fun extensionOf(path: String): String = path.substringAfterLast('.', "").lowercase()
 
     /** How a preview gets its pixels. `null` means this file gets no preview. */
-    enum class ThumbRoute { Rust, Jpeg, PlatformImage, Video }
+    enum class ThumbRoute { Rust, Jpeg, PlatformImage, Video, Avif }
 
     /**
      * Preview route for one file, or null when it should show only its glyph.
@@ -71,7 +73,7 @@ object MediaFormats {
         return when {
             cls == "video" -> if (extension in THUMB_VIDEO_EXT) ThumbRoute.Video else null
             cls != "image" -> null
-            extension in AVIF_EXT -> null
+            extension in AVIF_EXT -> ThumbRoute.Avif
             extension in JPEG_EXT -> ThumbRoute.Jpeg
             extension in PLATFORM_IMAGE_EXT -> ThumbRoute.PlatformImage
             extension in THUMB_IMAGE_EXT -> ThumbRoute.Rust

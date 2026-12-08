@@ -118,9 +118,11 @@ h264_high_8mbps     299-402 ms platform (video frame)
 hevc_main10_1080p   346 ms   platform (video frame)
 h264_4k_25mbps        —      skipped: frame would decode at 4K (was 2850 ms)
 av1_720p.mp4          —      skipped after a 296 ms track probe (AV1 is ~1.2 s/frame)
-avif_sample.avif      —      no preview: AVIF is ~1.2 s (the viewer still opens it)
-sample.tiff           —      no preview: no TIFF decoder
-mpeg4_asp.avi         —      extractor returns no frame: glyph placeholder
+avif_sample.avif     0.8-4.8 s  AV1 decoder, or the hidden WebView above 1920x1088
+sample.tiff             13 ms  rust
+sample.mpg             530 ms  decoded from the track (the retriever returns nothing)
+sample.mxf             290 ms  same
+mpeg4_asp.avi         —      codec id is video/x-unknown: glyph placeholder
 ```
 
 The same files in the second pass: **1–2 ms each** (memory LRU, or the

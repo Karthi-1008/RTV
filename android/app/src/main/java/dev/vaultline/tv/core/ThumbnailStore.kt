@@ -21,6 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 
 /**
  * Preview thumbnails for the grid and the list.
@@ -71,7 +72,7 @@ object ThumbnailStore {
     var lastMs: Long = 0L
         private set
 
-    /** `memory`, `disk`, `rust`, `platform` or `none` — where the last hit came from. */
+    /** `memory`, `disk`, `rust`, `platform`, `avif` or `none` — where the last hit came from. */
     @Volatile
     var lastSource: String = "none"
         private set
@@ -85,6 +86,20 @@ object ThumbnailStore {
      * instead of competing for the CPU with the thing the user is looking at.
      */
     private val interactive = AtomicInteger(0)
+
+    /**
+     * >0 while a real request is being served. The warm pass backs off so a
+     * tile the user is looking at always wins the CPU.
+     */
+    private val demands = AtomicInteger(0)
+
+    /** Keys the warm pass already handled this session. */
+    private val prefetched: MutableSet<String> =
+        Collections.newSetFromMap(ConcurrentHashMap())
+
+    /** Keys a coroutine is producing right now, so the same file is never decoded twice. */
+    private val inFlight: MutableSet<String> =
+        Collections.newSetFromMap(ConcurrentHashMap())
 
     fun enterInteractive() {
         interactive.incrementAndGet()
@@ -114,7 +129,75 @@ object ThumbnailStore {
     /** Synchronous memory hit; safe to call from composition. */
     fun cached(path: String): Bitmap? = memory.get(cacheKey(path))
 
-    suspend fun load(path: String, cls: String, width: Int, quality: Int): Bitmap? {
+    suspend fun load(path: String, cls: String, width: Int, quality: Int): Bitmap? =
+        loadInternal(path, cls, width, quality, foreground = true)
+
+    /**
+     * Decodes previews for files the user has not reached yet, one at a time.
+     *
+     * A tile that is already in memory paints on its first frame, so scrolling
+     * through a photo folder stays instant instead of showing a glyph per cell.
+     * The first screen always wins the CPU: the pass starts after the visible
+     * cells have had 1.5 s and backs off the moment a real request appears.
+     */
+    suspend fun prefetch(
+        files: List<Pair<String, String>>,
+        width: Int,
+        quality: Int,
+        limit: Int = 24,
+    ) {
+        if (files.isEmpty()) return
+        delay(1_500)
+        var warmed = 0
+        for ((path, cls) in files) {
+            if (warmed >= limit) return
+            if (interactive.get() > 0) return
+            if (MediaFormats.thumbnailRoute(path, cls) == null) continue
+            val key = cacheKey(path)
+            if (key in prefetched) continue
+            if (memory.get(key) != null || failed.contains(key)) {
+                prefetched.add(key)
+                continue
+            }
+            val folder = dir
+            if (folder != null && File(folder, "$key.jpg").length() > MIN_CACHE_ENTRY_BYTES) {
+                prefetched.add(key)
+                continue
+            }
+            // Something on screen is being decoded: leave it alone and try this
+            // file again on the next pass.
+            if (demands.get() > 0) {
+                delay(400)
+                if (demands.get() > 0) continue
+            }
+            prefetched.add(key)
+            loadInternal(path, cls, width, quality, foreground = false)
+            warmed += 1
+            yield()
+        }
+    }
+
+    private suspend fun loadInternal(
+        path: String,
+        cls: String,
+        width: Int,
+        quality: Int,
+        foreground: Boolean,
+    ): Bitmap? {
+        if (foreground) demands.incrementAndGet()
+        return try {
+            loadBody(path, cls, width, quality)
+        } finally {
+            if (foreground) demands.decrementAndGet()
+        }
+    }
+
+    private suspend fun loadBody(
+        path: String,
+        cls: String,
+        width: Int,
+        quality: Int,
+    ): Bitmap? {
         // Formats with no preview route are answered without touching the CPU
         // and are not remembered: the route itself already says "no preview".
         if (MediaFormats.thumbnailRoute(path, cls) == null) {
@@ -164,30 +247,64 @@ object ThumbnailStore {
                 lastMs = 0
                 return@withPermit it
             }
-            val started = SystemClock.elapsedRealtime()
-            val packed = withContext(Dispatchers.IO) { produce(path, cls, width, quality) }
-            val elapsed = SystemClock.elapsedRealtime() - started
-            val jpeg = packed?.let { jpegOf(it) }
-            if (jpeg == null) {
-                // Remembered across visits and restarts: a file this decoder
-                // cannot render must not cost a second on every scroll past.
-                failed.add(key)
-                if (folder != null) {
-                    withContext(Dispatchers.IO) { writeMarker(folder, key) }
+
+            // …or may still be decoding it right now. The grid and the warm
+            // pass can ask for one file in the same moment, and on this TV a
+            // 12 MP AVIF is 2–4 s: never pay for it twice.
+            if (!claim(key)) {
+                memory.get(key)?.let {
+                    lastSource = "memory"
+                    lastMs = 0
+                    return@withPermit it
                 }
-                lastMs = elapsed
                 lastSource = "none"
+                lastMs = 0
                 return@withPermit null
             }
-            if (folder != null) {
-                withContext(Dispatchers.IO) { writeAtomically(folder, key, jpeg) }
+
+            try {
+                val started = SystemClock.elapsedRealtime()
+                val packed = withContext(Dispatchers.IO) { produce(path, cls, width, quality) }
+                val elapsed = SystemClock.elapsedRealtime() - started
+                val jpeg = packed?.let { jpegOf(it) }
+                if (jpeg == null) {
+                    // Remembered across visits and restarts: a file this decoder
+                    // cannot render must not cost a second on every scroll past.
+                    failed.add(key)
+                    if (folder != null) {
+                        withContext(Dispatchers.IO) { writeMarker(folder, key) }
+                    }
+                    lastMs = elapsed
+                    lastSource = "none"
+                    return@withPermit null
+                }
+                if (folder != null) {
+                    withContext(Dispatchers.IO) { writeAtomically(folder, key, jpeg) }
+                }
+                val bitmap = decodeJpeg(jpeg)
+                if (bitmap != null) memory.put(key, bitmap)
+                lastMs = elapsed
+                lastSource = producedSource
+                return@withPermit bitmap
+            } finally {
+                inFlight.remove(key)
             }
-            val bitmap = decodeJpeg(jpeg)
-            if (bitmap != null) memory.put(key, bitmap)
-            lastMs = elapsed
-            lastSource = producedSource
-            return@withPermit bitmap
         }
+    }
+
+    /**
+     * Marks [key] as being produced, waiting for a coroutine that already has
+     * it. False means "someone else did it": read the cache instead.
+     */
+    private suspend fun claim(key: String): Boolean {
+        var waited = 0
+        while (!inFlight.add(key)) {
+            if (waited >= INTERACTIVE_WAIT_MS) return true
+            delay(60)
+            waited += 60
+            if (memory.get(key) != null) return false
+        }
+        return true
     }
 
     /** Frees both layers; returns the disk bytes that were removed. */
@@ -225,6 +342,7 @@ object ThumbnailStore {
                 MediaFormats.ThumbRoute.Video -> videoFrame(path, width, quality)
                 MediaFormats.ThumbRoute.PlatformImage -> platformImage(path, width, quality)
                 MediaFormats.ThumbRoute.Jpeg -> jpegThumb(path, width, quality)
+                MediaFormats.ThumbRoute.Avif -> avifThumb(path, width, quality)
                 MediaFormats.ThumbRoute.Rust -> {
                     producedSource = "rust"
                     NativeBridge.thumbnailImage(path, width, quality)
@@ -311,7 +429,7 @@ object ThumbnailStore {
                 // AVI/MPEG-4 ASP: this extractor can fail to seek at all, but
                 // the very first frame is still readable on most such files.
                 ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                ?: return null
+                ?: return decoderFrame(path, width, quality)
 
             val straight = if (rotation == 0) {
                 frame
@@ -329,6 +447,38 @@ object ThumbnailStore {
         } finally {
             runCatching { retriever.release() }
         }
+    }
+
+    /**
+     * AVIF preview. Android 11 has no still-image AVIF decoder, so the same two
+     * paths the viewer uses produce the pixels: the TV's AV1 decoder (free for
+     * files inside its 1920x1088 limit) and, past that limit, the hidden
+     * WebView. The bitmap is then encoded to JPEG by Rust like every other
+     * cache entry, so a warm grid never touches the WebView again.
+     */
+    private fun avifThumb(path: String, width: Int, quality: Int): ByteArray? {
+        producedSource = "avif"
+        val bitmap = AvifStill.decode(path, width, subsample = true)
+            ?: HiddenWebAvif.decode(path, width)
+            ?: run {
+                Log.i(
+                    "Vaultline",
+                    "avif thumb none path=$path why=${AvifStill.lastError ?: HiddenWebAvif.lastError}",
+                )
+                return null
+            }
+        return bitmapToJpeg(bitmap, quality).also { bitmap.recycle() }
+    }
+
+    /**
+     * Last resort for containers the retriever returns nothing for on this TV
+     * (AVI, MPG, MXF). The codec decodes the first frame straight from the
+     * track, and Rust encodes those pixels to JPEG like every other preview.
+     */
+    private fun decoderFrame(path: String, width: Int, quality: Int): ByteArray? {
+        val bitmap = VideoFrame.decode(path, width) ?: return null
+        producedSource = "platform"
+        return bitmapToJpeg(bitmap, quality).also { bitmap.recycle() }
     }
 
     /** True when the first video track is AV1, read from the track header only. */

@@ -13,6 +13,9 @@ Updated 2026-12-07. Target device: TCL C06, MStar MT5867, Android 11, 720p, 1 GB
 | D-pad: focus move, open folder, BACK | `v2_browse.png` → `v2_entered.png` |
 | **Action bar replaces the MENU key** (arrows + OK only) | LEFT to the rail, DOWN onto the bar, RIGHT×2, OK toggled ASC→DESC and the subtitle changed to `NAME ↓`; RIGHT, OK switched LIST→GRID |
 | **Photo/video thumbnails** in grid and list | every visible cell had real pixel variance (stddev 27–97) and `thumb token=` logs show decoded sizes; 12 files cold in 3.9 s, warm pass 1–2 ms per tile |
+| **AVIF previews** | all 9 samples in `Samples/` show a real thumbnail; in-grid cold decode 0.8–1.5 s via the AV1 decoder under 1920×1088 and 1–4.8 s through the hidden WebView above it, 1–4 ms from cache; PSS 82.4 MB after warming a mixed 16-file folder |
+| **MPG and MXF previews** | 530 ms and 290 ms cold by decoding the first frame from the track (the platform retriever returns nothing for those containers); AVI and WMV stay glyphed because they report `video/x-unknown` |
+| **Warm-ahead preview pass** | starts 1.5 s after a folder opens, warms up to 48 files ahead of the cursor, backs off whenever a visible tile is decoding; a folder of 16 mixed files is fully previewed about 6 s after a cold launch |
 | Thumbnail disk cache | settings reported `32 files · 425 KB`; OK on the row cleared it to `0 files · Empty` |
 | **One routing table** (`MediaFormats`) for grid, list and viewer, including the 8 MP rule | 96 MP stays on the platform path (805 ms), small JPEGs on Rust (110 ms); AVIF/TIFF/AVI/MPG/MXF files answer in 0–2 ms and write no cache entry |
 | **No-preview files are remembered** | 10-bit H.264 `.mkv` 931 ms cold, AV1 296 ms cold → 1 ms on the next visit and after a force-stop (marker read at init) |
@@ -89,7 +92,7 @@ Other measured facts:
 | P0 Recon + hello-world on TV | **Done** |
 | P1 Foundations (workspace, FFI, build, design tokens) | **Done**, ADR-001 spike still open |
 | P2 Browse (internal + OS-mounted USB, sort, views, focus, text preview) | **Partial** — browsing and text preview work; search UI, watchers and index not built |
-| P3 Images | **Partial** — viewer + decode: any-resolution JPEG (scaled, platform fast path ≥ 8 MP), EXIF orientation, PNG/GIF/WebP/BMP/ICO/TGA/PNM/DDS/HDR/EXR/QOI up to 24 MP whole-decode, HEIC through the platform decoder, AVIF through the platform AV1 decoder, RAW through its embedded preview, **thumbnails in grid and list with a Rust decode+Rust JPEG encode pipeline and a memory + disk cache**; no JXL/JP2/SVG |
+| P3 Images | **Partial** — viewer + decode: any-resolution JPEG (scaled, platform fast path ≥ 8 MP), EXIF orientation, PNG/GIF/WebP/BMP/ICO/TGA/PNM/DDS/HDR/EXR/QOI/TIFF up to 24 MP whole-decode, HEIC through the platform decoder, AVIF through the platform AV1 decoder with the hidden-WebView rescue, RAW through its embedded preview, **thumbnails for every one of those formats plus MPG/MXF video frames, with a warm-ahead pass and a memory + disk cache**; no JXL/JP2/SVG, no AVI/WMV preview (their codec id is `video/x-unknown`) |
 | P4 Video | **Partial** — Media3 hardware playback with decoder fallback, resume, seek, sidecar subtitles, codec-specific failure messages, 41-file measured matrix; HEVC Main10/AV1/VP9/MPEG-2/AVI verified; H.264 10-bit and 4:2:2 are hardware gaps; no HDR verification |
 | P5 Raw USB (Tier 2) | **Not started** — NTFS is read through the kernel's read-only mount |
 | P6 File operations | **Not started** |
@@ -100,8 +103,10 @@ Other measured facts:
 - Video thumbnails use the platform extractor, not Rust: this SoC has no usable
   software video decoder. AVI/MPEG-4 ASP returns no frame at all on this TV's
   `MediaMetadataRetriever`, so those tiles show the film glyph.
-- AV1 video frames and AVIF stills need ~1.15 s for their first preview (software
-  decoder); they are cached afterwards. Every other preview is under 0.5 s.
+- AV1 video frames need ~1.15 s for their first preview (software decoder);
+  they are cached afterwards, and AV1 video is still refused a preview.
+  AVIF stills cost 0.8–1.5 s inside the AV1 decoder's size limit and 1–4.8 s
+  through the hidden WebView above it; both are cached afterwards. Every other preview is under 0.5 s.
 - Blurhash/skeleton placeholders while a preview decodes.
 - The `img.tiff` fixture (a 32-bit TIFF the `tiff` crate rejects) has no
   preview or full decode; `pil_16bit.tiff` and `pil_rgb.tiff` both work.

@@ -11,19 +11,22 @@ Kotlin shell. Built and verified against a TCL C06 (MStar MT5867, Android 11,
 - Custom TV focus ring and an on-screen **D-pad action bar** (UP, SORT, ORDER,
   LAYOUT, RESCAN, SETTINGS). The remote's MENU key is optional: every action is
   reachable with arrows and OK, because many TV remotes never send KEYCODE_MENU.
-- **Thumbnails** in both grid and list, but only for formats this TV previews
-  quickly: JPEG, PNG, GIF, WebP, BMP, HEIC/HEIF, camera RAW, and MP4/M4V/MOV/
-  MKV/WebM/TS/FLV/WMV up to 1080p. AVIF, TIFF, AVI, MPG, MXF, AV1 video and 4K
-  frames keep their class glyph instead, because each of those costs a second or
-  more per cell on this SoC. `MediaFormats` is the single table that decides,
-  for the grid, the list and the viewer alike (including the 8 MP switch to the
-  platform JPEG decoder). Pixels come from Rust (the TV's hardware decoder for
-  video) and are cached in memory and on disk; measured cold: JPEG 110 ms, PNG
-  120 ms, WebP 116 ms, GIF 208 ms, RAW (CR2 442 ms, NEF 145 ms), H.264 frame
-  299–402 ms, HEVC 346 ms, 96 MP JPEG 443 ms. A file that produces no preview is
-  remembered (a zero-byte marker in the cache), so it answers in 1–2 ms next
-  time instead of paying the decode again; scrolling back over a real preview
-  also costs 1–2 ms (memory LRU).
+- **Thumbnails** in both grid and list, for every format this TV can decode:
+  JPEG, PNG, GIF, WebP, BMP, TIFF, HEIC/HEIF, camera RAW, AVIF, and
+  MP4/M4V/MOV/MKV/WebM/TS/FLV/WMV/MPG/MXF up to 1080p. AV1 video and frames
+  wider than 1920 px keep their class glyph instead, because each of those costs
+  a second or more per cell on this SoC. `MediaFormats` is the single table that
+  decides, for the grid, the list and the viewer alike (including the 8 MP
+  switch to the platform JPEG decoder). Pixels come from Rust (the TV's hardware
+  decoder for video, its AV1 decoder or the hidden WebView for AVIF) and are
+  cached in memory and on disk; measured cold: JPEG 110 ms, PNG 120 ms, WebP
+  116 ms, GIF 208 ms, RAW (CR2 442 ms, NEF 145 ms), H.264 frame 299–402 ms, HEVC
+  346 ms, MPG 530 ms, MXF 290 ms, AVIF 0.8–4.8 s, 96 MP JPEG 443 ms. A file that
+  produces no preview is remembered (a zero-byte marker in the cache), so it
+  answers in 1–2 ms next time instead of paying the decode again; scrolling back
+  over a real preview also costs 1–2 ms (memory LRU). After the visible cells,
+  a background pass warms the next ~48 previews so scrolling ahead lands on
+  decoded tiles.
 - **Settings page**: layout, sort, order, thumbnails on/off, photo detail
   (960/1280/1600 px), fast JPEG path, thumbnail quality, video resume, timing
   strip, thumbnail-cache size and clear, reset. Values apply immediately and
@@ -88,9 +91,12 @@ LRU keep working unchanged.
 | 3 | **`HiddenWebAvif`** (new) | Chromium decodes, scales and re-encodes the picture; Kotlin turns it into a `Bitmap`. |
 | 4 | Error | Names what each step said, for example `<AV1 decoder message> <WebView message>`. |
 
-Grid and list thumbnails are **unchanged**: AVIF keeps its class glyph
-(`MediaFormats.thumbnailRoute` still returns null for it). A WebView on a 1 GB
-low-RAM TV is the risk; measure the viewer first, then decide.
+Grid and list thumbnails use the same ladder, at 320 px: the AV1 decoder when
+the still is inside its 1920×1088 limit (~0.8–1.5 s cold), the hidden WebView
+when it is not (~1–4.8 s cold). The YUV frame is read on a sampling grid for
+previews, which takes a 1080p still from 2.1 M pixel conversions to ~0.23 M.
+Each result is stored as one small JPEG, so the second visit is 1–4 ms and the
+WebView is not touched again.
 
 Order is a one-line change in `decodeAny`. If the `avif token=` logs show the
 MediaCodec path is routinely slower than the WebView on your files, put

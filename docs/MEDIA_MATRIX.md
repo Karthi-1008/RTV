@@ -136,9 +136,11 @@ All previews are 320 px, cold cache, one file at a time:
 | `pil_phone_12mp.jpg` | image | 448 ms | platform → Rust JPEG (Rust alone: 611 ms) |
 | `h264_4k_25mbps.mp4` | video | no preview (was 2850 ms) | skipped: frame would decode at 4K |
 | `av1_720p.mp4` | video | no preview (296 ms track probe) | skipped: software AV1 is ~1.2 s/frame |
-| `avif_sample.avif` | image | no preview | AVIF is excluded from previews (~1.2 s) |
-| `sample.tiff` | image | no preview | no TIFF decoder |
-| `mpeg4_asp.avi` | video | no preview | extractor returns no frame |
+| `avif_sample.avif` | image | 0.8-4.8 s cold, 1-4 ms cached | AV1 decoder inside 1920x1088, hidden WebView above it |
+| `sample.tiff` | image | 13 ms | Rust `tiff` decode |
+| `sample.mpg` | video | 530 ms | frame decoded from the track: the retriever returns nothing |
+| `sample.mxf` | video | 290 ms | same |
+| `mpeg4_asp.avi` | video | no preview | the track reports `video/x-unknown`, so no decoder can be opened |
 
 Second pass over the same 12 files: **1–2 ms each** (memory LRU). Disk cache
 holds one 8–20 KB JPEG per file.
@@ -148,9 +150,9 @@ holds one 8–20 KB JPEG per file.
 `MediaFormats` is the single routing table for the grid, the list and the
 viewer, including the 8 MP switch to the platform JPEG decoder. A file only
 gets a preview if it was measured fast on this TV: JPEG/PNG/GIF/WebP/BMP,
-HEIC/HEIF, RAW with an embedded preview, and MP4/M4V/MOV/MKV/WebM/TS/FLV/WMV up
-to 1080p. AVIF, TIFF, AVI, MPG, MXF, AV1 video and frames wider than 1920 px
-keep their class glyph instead.
+HEIC/HEIF, RAW with an embedded preview, AVIF, TIFF, and MP4/M4V/MOV/MKV/WebM/
+TS/FLV/WMV/MPG/MXF up to 1080p. AV1 video, AVI and WMV (both report the codec as
+`video/x-unknown`), and frames wider than 1920 px keep their class glyph instead.
 
 A file that still produces no frame is remembered — the in-memory set plus a
 zero-byte `<key>.none` marker beside the cached JPEGs — so a second visit (even

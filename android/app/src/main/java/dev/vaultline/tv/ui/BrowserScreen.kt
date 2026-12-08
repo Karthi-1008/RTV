@@ -47,6 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.vaultline.core.NativeBridge
+import dev.vaultline.tv.core.ThumbnailStore
 import dev.vaultline.tv.data.FileRow
 import dev.vaultline.tv.data.SettingsStore
 import dev.vaultline.tv.data.SortKey
@@ -186,6 +187,19 @@ fun BrowserScreen(
         } else {
             listState.animateScrollToItem(selected.coerceIn(0, rows.lastIndex))
         }
+    }
+
+    // Warm the previews just past the cursor, so a tile is already decoded by
+    // the time it is scrolled to. It only runs on spare CPU (ThumbnailStore
+    // backs off for anything on screen) and never repeats a file in a session.
+    LaunchedEffect(rows, selected, settings.current.value.thumbnails, settings.current.value.thumbnailQuality) {
+        val thumbSettings = settings.current.value
+        if (rows.isEmpty() || !thumbSettings.thumbnails) return@LaunchedEffect
+        val from = (selected - 6).coerceAtLeast(0)
+        val ahead = rows.drop(from).take(48)
+            .filter { !it.isDir && (it.cls == "image" || it.cls == "video") }
+            .map { it.path to it.cls }
+        ThumbnailStore.prefetch(ahead, THUMB_WIDTH, thumbSettings.thumbnailQuality)
     }
 
     LaunchedEffect(Unit) {
