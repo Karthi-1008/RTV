@@ -1,0 +1,35 @@
+<svg width="1200" height="640" viewBox="0 0 1200 640" fill="none" xmlns="http://www.w3.org/2000/svg">
+<style>
+.bg{fill:#050814}.title{font:900 34px Inter,Segoe UI,Arial,sans-serif;fill:white}.muted{font:600 18px Inter,Segoe UI,Arial,sans-serif;fill:#9AA9C5}.ok{fill:#10261D;stroke:#3DDC84}.bad{fill:#2A1218;stroke:#FF5C7A}.warn{fill:#2B2110;stroke:#FFC857}.cell{stroke-width:2}.label{font:800 21px Inter,Segoe UI,Arial,sans-serif;fill:#EAF2FF}.sub{font:600 15px Inter,Segoe UI,Arial,sans-serif;fill:#AAB7D4}
+</style>
+<rect class="bg" width="1200" height="640" rx="34"/>
+<text x="60" y="72" class="title">Media Compatibility Snapshot</text>
+<text x="60" y="106" class="muted">Measured on TCL C06 Android TV hardware</text>
+<g transform="translate(60 150)">
+<rect class="cell ok" width="250" height="95" rx="22"/><text x="28" y="42" class="label">H.264 8-bit</text><text x="28" y="68" class="sub">1080p60 · OK</text>
+</g>
+<g transform="translate(340 150)">
+<rect class="cell ok" width="250" height="95" rx="22"/><text x="28" y="42" class="label">HEVC Main10</text><text x="28" y="68" class="sub">1080p · OK</text>
+</g>
+<g transform="translate(620 150)">
+<rect class="cell ok" width="250" height="95" rx="22"/><text x="28" y="42" class="label">VP9 / AV1</text><text x="28" y="68" class="sub">Hardware path · OK</text>
+</g>
+<g transform="translate(900 150)">
+<rect class="cell ok" width="250" height="95" rx="22"/><text x="28" y="42" class="label">MPEG-2 TS</text><text x="28" y="68" class="sub">Playback · OK</text>
+</g>
+<g transform="translate(60 285)">
+<rect class="cell bad" width="250" height="95" rx="22"/><text x="28" y="42" class="label">H.264 High10</text><text x="28" y="68" class="sub">Decoder rejects</text>
+</g>
+<g transform="translate(340 285)">
+<rect class="cell bad" width="250" height="95" rx="22"/><text x="28" y="42" class="label">H.264 4:2:2</text><text x="28" y="68" class="sub">Unsupported profile</text>
+</g>
+<g transform="translate(620 285)">
+<rect class="cell bad" width="250" height="95" rx="22"/><text x="28" y="42" class="label">4K video</text><text x="28" y="68" class="sub">Panel/decoder cap</text>
+</g>
+<g transform="translate(900 285)">
+<rect class="cell warn" width="250" height="95" rx="22"/><text x="28" y="42" class="label">DTS audio</text><text x="28" y="68" class="sub">Video OK · silent</text>
+</g>
+<g transform="translate(60 455)">
+<rect class="cell ok" width="1090" height="90" rx="24"/><text x="34" y="40" class="label">Images: JPEG · PNG · GIF · WebP · BMP · TIFF · HEIC · AVIF · RAW</text><text x="34" y="66" class="sub">Large JPEG fast path, AVIF WebView viewer, RAW embedded camera preview</text>
+</g>
+</svg>

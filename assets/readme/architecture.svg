@@ -1,0 +1,35 @@
+<svg width="1200" height="640" viewBox="0 0 1200 640" fill="none" xmlns="http://www.w3.org/2000/svg">
+<style>
+.bg{fill:#050814}.box{fill:#111A2C;stroke:#29415F;stroke-width:2}.hot{fill:#11283A;stroke:#00D4FF;stroke-width:3}.green{fill:#10261D;stroke:#3DDC84;stroke-width:3}.purple{fill:#1B1434;stroke:#7C3AED;stroke-width:3}.title{font:900 30px Inter,Segoe UI,Arial,sans-serif;fill:#F8FBFF}.label{font:700 22px Inter,Segoe UI,Arial,sans-serif;fill:#EAF2FF}.muted{font:500 16px Inter,Segoe UI,Arial,sans-serif;fill:#9AA9C5}.arrow{stroke:#00D4FF;stroke-width:4;marker-end:url(#arrow)}
+</style>
+<defs><marker id="arrow" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto"><path d="M2 2L10 6L2 10" fill="#00D4FF"/></marker></defs>
+<rect class="bg" width="1200" height="640" rx="34"/>
+<text x="60" y="70" class="title">Vaultline Architecture</text>
+<text x="60" y="104" class="muted">Small UI shell, fast native core, hardware-aware media routes</text>
+<rect x="70" y="168" width="250" height="150" rx="24" class="purple"/>
+<text x="100" y="222" class="label">Kotlin TV UI</text>
+<text x="100" y="255" class="muted">D-pad focus · viewer · settings</text>
+<text x="100" y="280" class="muted">Compose + Android TV controls</text>
+<rect x="475" y="168" width="250" height="150" rx="24" class="green"/>
+<text x="528" y="222" class="label">Rust Core</text>
+<text x="514" y="255" class="muted">Listing · metadata · sorting</text>
+<text x="514" y="280" class="muted">Images · cache helpers · JNI</text>
+<rect x="880" y="168" width="250" height="150" rx="24" class="hot"/>
+<text x="940" y="222" class="label">Storage</text>
+<text x="925" y="255" class="muted">Internal paths · USB mounts</text>
+<text x="925" y="280" class="muted">NTFS · app file access</text>
+<path d="M322 243H466" class="arrow"/>
+<path d="M728 243H870" class="arrow"/>
+<rect x="70" y="400" width="250" height="140" rx="24" class="box"/>
+<text x="118" y="452" class="label">Media3</text>
+<text x="100" y="486" class="muted">Hardware video/audio playback</text>
+<rect x="475" y="400" width="250" height="140" rx="24" class="box"/>
+<text x="520" y="452" class="label">WebView AVIF</text>
+<text x="510" y="486" class="muted">Chromium paints AVIF directly</text>
+<rect x="880" y="400" width="250" height="140" rx="24" class="box"/>
+<text x="936" y="452" class="label">Cache</text>
+<text x="918" y="486" class="muted">Memory LRU · disk thumbs</text>
+<path d="M195 318V391" class="arrow"/>
+<path d="M600 318V391" class="arrow"/>
+<path d="M1005 318V391" class="arrow"/>
+</svg>

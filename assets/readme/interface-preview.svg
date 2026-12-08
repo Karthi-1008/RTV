@@ -1,0 +1,64 @@
+<svg width="1200" height="620" viewBox="0 0 1200 620" fill="none" xmlns="http://www.w3.org/2000/svg">
+<style>
+.bg{fill:#060914}
+.card{fill:#101827;stroke:#263852;stroke-width:2}
+.tile{fill:#16233A;stroke:#2B4264}
+.focus{fill:#182D49;stroke:#00D4FF;stroke-width:5;filter:url(#glow)}
+.text{font:700 26px Inter,Segoe UI,Arial,sans-serif;fill:#EAF2FF}
+.muted{font:500 18px Inter,Segoe UI,Arial,sans-serif;fill:#8FA3C8}
+.bar{fill:#0B1220;stroke:#28364E}
+.key{fill:#142139;stroke:#3DDC84}
+.keytext{font:800 16px Inter,Segoe UI,Arial,sans-serif;fill:#DFFFF1}
+</style>
+<defs>
+<filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+<feGaussianBlur stdDeviation="10" result="b"/>
+<feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+</filter>
+<linearGradient id="thumb" x1="0" y1="0" x2="1" y2="1">
+<stop stop-color="#00D4FF"/><stop offset=".55" stop-color="#7C3AED"/><stop offset="1" stop-color="#3DDC84"/>
+</linearGradient>
+</defs>
+<rect class="bg" width="1200" height="620" rx="38"/>
+<text x="58" y="72" class="text">Vaultline</text>
+<text x="58" y="106" class="muted">/storage/USB1/MediaTest</text>
+<g transform="translate(58 142)">
+<rect class="focus" width="230" height="160" rx="22"/>
+<rect x="26" y="26" width="72" height="54" rx="10" fill="url(#thumb)"/>
+<text x="26" y="118" class="text" font-size="22">Photos</text>
+<text x="26" y="144" class="muted">42 files</text>
+</g>
+<g transform="translate(318 142)">
+<rect class="tile" width="230" height="160" rx="22"/>
+<rect x="26" y="26" width="178" height="54" rx="10" fill="#263A5B"/>
+<text x="26" y="118" class="text" font-size="22">Videos</text>
+<text x="26" y="144" class="muted">17 files</text>
+</g>
+<g transform="translate(578 142)">
+<rect class="tile" width="230" height="160" rx="22"/>
+<circle cx="62" cy="54" r="30" fill="#3DDC84"/>
+<text x="26" y="118" class="text" font-size="22">RAW</text>
+<text x="26" y="144" class="muted">CR2 · NEF</text>
+</g>
+<g transform="translate(838 142)">
+<rect class="tile" width="230" height="160" rx="22"/>
+<path d="M40 84L88 36L126 76L160 42L198 92" stroke="#00D4FF" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="26" y="118" class="text" font-size="22">AVIF</text>
+<text x="26" y="144" class="muted">WebView path</text>
+</g>
+<g transform="translate(58 334)">
+<rect class="tile" width="1010" height="86" rx="18"/>
+<text x="28" y="37" class="text" font-size="22">h264_high_20mbps.mp4</text>
+<text x="28" y="64" class="muted">1080p · 20 Mbps · OK · hardware decoder</text>
+<text x="842" y="52" class="muted">12.4 MB</text>
+</g>
+<g transform="translate(58 448)">
+<rect class="bar" width="1010" height="92" rx="24"/>
+<g transform="translate(24 23)"><rect class="key" width="90" height="44" rx="22"/><text class="keytext" x="29" y="29">UP</text></g>
+<g transform="translate(134 23)"><rect class="key" width="110" height="44" rx="22"/><text class="keytext" x="28" y="29">SORT</text></g>
+<g transform="translate(264 23)"><rect class="key" width="116" height="44" rx="22"/><text class="keytext" x="25" y="29">ORDER</text></g>
+<g transform="translate(400 23)"><rect class="key" width="124" height="44" rx="22"/><text class="keytext" x="24" y="29">LAYOUT</text></g>
+<g transform="translate(544 23)"><rect class="key" width="126" height="44" rx="22"/><text class="keytext" x="25" y="29">RESCAN</text></g>
+<g transform="translate(690 23)"><rect class="key" width="136" height="44" rx="22"/><text class="keytext" x="25" y="29">SETTINGS</text></g>
+</g>
+</svg>

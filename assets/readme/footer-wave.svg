@@ -1,0 +1,13 @@
+<svg width="1400" height="180" viewBox="0 0 1400 180" fill="none" xmlns="http://www.w3.org/2000/svg">
+<style>
+@keyframes drift{0%{transform:translateX(-40px)}100%{transform:translateX(40px)}}
+.w1{animation:drift 8s ease-in-out infinite alternate}
+.w2{animation:drift 11s ease-in-out infinite alternate-reverse}
+.txt{font:800 28px Inter,Segoe UI,Arial,sans-serif;fill:#EAF2FF}
+</style>
+<rect width="1400" height="180" fill="#050814"/>
+<path class="w1" d="M-40 105C130 45 262 164 430 94C597 24 744 123 886 82C1058 32 1196 57 1440 112V180H-40V105Z" fill="#00D4FF" fill-opacity=".22"/>
+<path class="w2" d="M-40 124C172 80 287 119 444 131C624 145 671 50 834 74C1011 100 1131 151 1440 95V180H-40V124Z" fill="#7C3AED" fill-opacity=".26"/>
+<path d="M0 151C222 102 354 139 520 128C707 116 808 74 978 107C1130 137 1222 161 1400 132V180H0V151Z" fill="#3DDC84" fill-opacity=".18"/>
+<text x="520" y="98" class="txt">Built for real TV hardware</text>
+</svg>

@@ -1,0 +1,25 @@
+<svg width="1200" height="700" viewBox="0 0 1200 700" fill="none" xmlns="http://www.w3.org/2000/svg">
+<style>
+.bg{fill:#050814}.title{font:900 34px Inter,Segoe UI,Arial,sans-serif;fill:white}.card{fill:#101827;stroke:#263852;stroke-width:2}.head{font:800 24px Inter,Segoe UI,Arial,sans-serif;fill:#EAF2FF}.body{font:600 17px Inter,Segoe UI,Arial,sans-serif;fill:#99A8C7}.icon{font:900 40px Inter,Segoe UI,Arial,sans-serif;fill:#00D4FF}
+</style>
+<rect class="bg" width="1200" height="700" rx="34"/>
+<text x="60" y="72" class="title">Feature Map</text>
+<g transform="translate(60 125)">
+<rect class="card" width="320" height="170" rx="24"/><text x="28" y="58" class="icon">01</text><text x="92" y="55" class="head">Browse</text><text x="28" y="100" class="body">Internal storage, USB volumes,</text><text x="28" y="126" class="body">grid/list, metadata, natural sort</text>
+</g>
+<g transform="translate(440 125)">
+<rect class="card" width="320" height="170" rx="24"/><text x="28" y="58" class="icon">02</text><text x="92" y="55" class="head">Control</text><text x="28" y="100" class="body">D-pad action bar, focus ring,</text><text x="28" y="126" class="body">MENU-free remote navigation</text>
+</g>
+<g transform="translate(820 125)">
+<rect class="card" width="320" height="170" rx="24"/><text x="28" y="58" class="icon">03</text><text x="92" y="55" class="head">Images</text><text x="28" y="100" class="body">JPEG, PNG, GIF, WebP, RAW,</text><text x="28" y="126" class="body">HEIC, AVIF, TIFF and more</text>
+</g>
+<g transform="translate(60 345)">
+<rect class="card" width="320" height="170" rx="24"/><text x="28" y="58" class="icon">04</text><text x="92" y="55" class="head">Video</text><text x="28" y="100" class="body">Media3 playback, resume, seek,</text><text x="28" y="126" class="body">subtitles, codec explanations</text>
+</g>
+<g transform="translate(440 345)">
+<rect class="card" width="320" height="170" rx="24"/><text x="28" y="58" class="icon">05</text><text x="92" y="55" class="head">Text</text><text x="28" y="100" class="body">UTF-8, UTF-16, logs, code,</text><text x="28" y="126" class="body">paging and binary refusal</text>
+</g>
+<g transform="translate(820 345)">
+<rect class="card" width="320" height="170" rx="24"/><text x="28" y="58" class="icon">06</text><text x="92" y="55" class="head">Measure</text><text x="28" y="100" class="body">Real TCL C06 runs, media matrix,</text><text x="28" y="126" class="body">bench timings and status docs</text>
+</g>
+</svg>
