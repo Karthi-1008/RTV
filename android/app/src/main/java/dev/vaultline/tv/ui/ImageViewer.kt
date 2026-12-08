@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.os.SystemClock
 import android.util.LruCache
+import android.view.View
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -45,10 +46,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import dev.vaultline.core.NativeBridge
-import dev.vaultline.tv.core.AvifStill
-import dev.vaultline.tv.core.HiddenWebAvif
 import dev.vaultline.tv.core.MediaFormats
+import dev.vaultline.tv.core.WebPhoto
 import dev.vaultline.tv.core.ThumbnailStore
 import dev.vaultline.tv.data.FileRow
 import java.nio.ByteBuffer
@@ -86,8 +87,12 @@ fun ImageViewer(
     var decodeMs by remember { mutableIntStateOf(0) }
     var barIndex by remember { mutableIntStateOf(0) }
     var barFocused by remember { mutableStateOf(false) }
+    var surfaceSize by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     val focusRequester = remember { FocusRequester() }
     val row = images.getOrNull(index)
+
+    // AVIF is not decoded into a bitmap: the page's <img> is the decoder.
+    val onPage = row != null && MediaFormats.decodeRoute(row.path) == MediaFormats.DecodeRoute.Avif
 
     LaunchedEffect(index, maxDim, platformJpeg) {
         val target = images.getOrNull(index) ?: return@LaunchedEffect
@@ -96,6 +101,19 @@ fun ImageViewer(
         panX = 0f
         panY = 0f
         error = null
+        surfaceSize = null
+
+        // Nothing is decoded here for AVIF: WebPhoto hands the file to a page
+        // whose <img> is Chromium's own AVIF decoder. That is the whole gallery
+        // this viewer came from, and it is both faster and free of the AV1
+        // decoder's 1920x1088 ceiling.
+        if (MediaFormats.decodeRoute(target.path) == MediaFormats.DecodeRoute.Avif) {
+            bitmap = null
+            loading = true
+            decodeMs = 0
+            WebPhoto.show(target.path)
+            return@LaunchedEffect
+        }
 
         val cached = photoCache.get(key)
         if (cached != null) {
@@ -150,6 +168,29 @@ fun ImageViewer(
     DisposableEffect(Unit) {
         ThumbnailStore.enterInteractive()
         onDispose { ThumbnailStore.exitInteractive() }
+    }
+
+    DisposableEffect(Unit) {
+        WebPhoto.listener = object : WebPhoto.Listener {
+            override fun onLoaded(width: Int, height: Int, ms: Long) {
+                loading = false
+                decodeMs = ms.toInt()
+                surfaceSize = width to height
+            }
+
+            override fun onFailed(message: String) {
+                loading = false
+                error = message
+            }
+        }
+        onDispose {
+            WebPhoto.listener = null
+            WebPhoto.detach()
+        }
+    }
+
+    LaunchedEffect(zoom, panX, panY, onPage) {
+        if (onPage) WebPhoto.setTransform(zoom, panX, panY)
     }
 
     fun step(delta: Int) {
@@ -243,6 +284,16 @@ fun ImageViewer(
                 true
             },
     ) {
+        if (onPage) {
+            AndroidView(
+                factory = { context -> WebPhoto.view(context) ?: blackView(context) },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(start = 40.dp, end = 40.dp, top = 58.dp, bottom = 92.dp),
+                onRelease = { WebPhoto.detach() },
+            )
+        }
+
         bitmap?.let { image ->
             Image(
                 bitmap = image.asImageBitmap(),
@@ -312,8 +363,8 @@ fun ImageViewer(
             }
         }
 
-        if (showInfo && bitmap != null) {
-            val image = bitmap!!
+        val shown = bitmap?.let { image -> image.width to image.height } ?: surfaceSize
+        if (showInfo && shown != null) {
             Column(
                 Modifier
                     .align(Alignment.BottomStart)
@@ -323,7 +374,7 @@ fun ImageViewer(
             ) {
                 MicroLabel("IMAGE", color = Vault.Accent)
                 Spacer(Modifier.height(10.dp))
-                FactRow("DECODED", "${image.width} × ${image.height}")
+                FactRow("DECODED", "${shown.first} × ${shown.second}")
                 FactRow("ZOOM", if (zoom <= 1.01f) "Fit" else "${zoom.toInt()}×")
                 FactRow("PATH", row?.path.orEmpty())
             }
@@ -358,6 +409,10 @@ fun ImageViewer(
     }
 }
 
+/** Stand-in when this TV has no WebView, so the compose tree still renders. */
+private fun blackView(context: android.content.Context): View =
+    View(context).apply { setBackgroundColor(android.graphics.Color.BLACK) }
+
 @Composable
 private fun FactRow(label: String, value: String) {
     Row(Modifier.padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -385,14 +440,10 @@ private fun FactRow(label: String, value: String) {
 private fun decodeAny(path: String, maxDim: Int, platformJpeg: Boolean): Bitmap {
     val extension = MediaFormats.extensionOf(path)
     return when (MediaFormats.decodeRoute(path)) {
-        MediaFormats.DecodeRoute.Avif -> AvifStill.decode(path, maxDim)
-            ?: decodeOnPlatform(path, maxDim)
-            ?: HiddenWebAvif.decode(path, maxDim)
-            ?: throw IllegalStateException(
-                listOfNotNull(AvifStill.lastError, HiddenWebAvif.lastError)
-                    .joinToString(" ")
-                    .ifBlank { "This AVIF could not be decoded on this TV." }
-            )
+        // AVIF never reaches this table any more: [ImageViewer] shows it on
+        // WebPhoto's page, where Chromium decodes it for the screen.
+        MediaFormats.DecodeRoute.Avif ->
+            throw IllegalStateException("This AVIF has to be shown on the WebView page.")
         MediaFormats.DecodeRoute.PlatformImage -> decodeOnPlatform(path, maxDim)
             ?: throw IllegalStateException(
                 "This TV's ${extension.uppercase()} decoder rejected this file."

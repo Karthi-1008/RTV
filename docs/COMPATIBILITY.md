@@ -76,7 +76,7 @@ open are now handled inside the app:
 
 | Format | Before | Now |
 |---|---|---|
-| **AVIF** | rejected — no AVIF decoder in Android 11 | Rust parses the ISO-BMFF container (`avif-parse`), the TV's `video/av01` decoder renders the still frame: 656×369 in **773–855 ms**, 1920×1080 in **1.1 s**. The decoders declare `size max 1920x1088`, so a larger AVIF (2048×1536, 4000×6000) is refused by them in 0–2 ms with its size and the ffmpeg line that converts it to JPEG; the viewer then hands the file to a hidden in-app WebView (Chromium 158), which decodes it in software: the 4000×6000 file opens at 853×1280 in **7.8 s** cold and **0.7–1.5 s** warm, for **+52.8 MB** PSS |
+| **AVIF** | rejected — no AVIF decoder in Android 11 | **Viewer:** the file goes to a WebView `<img>` (Chromium 158), which decodes and paints it: 4000×6000 in **987–1084 ms** cold and **175 ms** warm, **90.3 MB** PSS with the picture open. No size ceiling — the TV's AV1 decoders stop at 1920×1088 and it no longer matters. **Previews:** Rust parses the ISO-BMFF container (`avif-parse`) and the TV's `video/av01` decoder renders the still under that limit (656×369 in 773–855 ms); above it a shared headless WebView does (1–4.8 s), cached as JPEG |
 | **RAW** (CR2, NEF, ARW, DNG, ORF, RW2, PEF, SRW, RAF, …) | rejected | Rust finds the camera-rendered JPEG preview inside the container and extracts it (bytes + EXIF orientation); the platform decoder renders it: 4000×3000 preview → **376 ms** (was 1209 ms through the scalar Rust decoder) |
 | **Big JPEG** (high-megapixel, high quality) | 2528 ms for 96 MP | platform scaled decode when the image is ≥ 8 MP: **817 ms**; 12 MP phone photo **1057 ms** (was 1958 ms) |
 | **HEIC/HEIF** | platform decoder | unchanged, 1440×960 in 621 ms |
@@ -118,7 +118,8 @@ h264_high_8mbps     299-402 ms platform (video frame)
 hevc_main10_1080p   346 ms   platform (video frame)
 h264_4k_25mbps        —      skipped: frame would decode at 4K (was 2850 ms)
 av1_720p.mp4          —      skipped after a 296 ms track probe (AV1 is ~1.2 s/frame)
-avif_sample.avif     0.8-4.8 s  AV1 decoder, or the hidden WebView above 1920x1088
+avif_sample.avif     0.8-4.8 s  preview: AV1 decoder, or the hidden WebView above 1920x1088
+                                 viewer: WebView <img>, 1.1 s for a 24 MP file
 sample.tiff             13 ms  rust
 sample.mpg             530 ms  decoded from the track (the retriever returns nothing)
 sample.mxf             290 ms  same

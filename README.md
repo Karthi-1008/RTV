@@ -35,9 +35,10 @@ Kotlin shell. Built and verified against a TCL C06 (MStar MT5867, Android 11,
 - Image viewer, up to 96 MP. JPEG of any resolution opens at a reduced scale
   (96 MP in **0.8 s**, 12 MP in **1.1 s**), including progressive and CMYK; PNG,
   GIF, WebP, BMP, TIFF, ICO, TGA and PNM up to 24 MP; HEIC through the platform
-  decoder; **AVIF through the TV's AV1 decoder** (0.8 s) **with a hidden in-app
-  WebView as the rescue when that decoder fails or stalls** (see
-  [AVIF fallback](#avif-fallback-the-hidden-webview)); **camera RAW** (CR2,
+  decoder; **AVIF drawn by the WebView's own decoder** — a black page with one
+  `<img>`, so nothing is decoded and re-encoded on the way to the screen —
+  24 MP in **1.1 s** with no AV1 size ceiling (see
+  [AVIF](#avif-chromiums-own-decoder)); **camera RAW** (CR2,
   NEF, ARW, DNG, ORF, RW2, …) from the JPEG preview inside the container
   (0.4 s); EXIF orientation; D-pad zoom, pan, next/previous.
 - Files this TV genuinely cannot decode are named as such (10-bit H.264, 4:2:2,
@@ -56,53 +57,87 @@ Kotlin shell. Built and verified against a TCL C06 (MStar MT5867, Android 11,
 
 See `STATUS.md` for what is **not** built yet, with no optimism applied.
 
-## AVIF fallback: the hidden WebView
+## AVIF: Chromium's own decoder
 
-> **Status of this change: built, run on the TCL C06, and measured.**
+> **Status: built, run on the TCL C06, and measured.**
 >
 > | Part | State |
 > |---|---|
-> | Decoder page (`decodeAvif`, below) | Tested in desktop Chromium 158 with a 656×369 AVIF, a 4000×3000 AVIF (scaled to 1280 px), an AVIF with transparency (alpha kept), and a truncated file (clean error). Requests to any other origin were refused. |
-> | `HiddenWebAvif.kt` and the four small edits | In the release APK and run on the TV. One bug had to be fixed: the page is now served by `shouldInterceptRequest` and loaded with `loadUrl`. A `loadDataWithBaseURL` load with an `https` base URL made this WebView navigate to that URL instead of using the data, so the tab sat on `chrome-error://chromewebdata/` with no scripts and every decode failed with `decodeAvif is not defined`. |
+> | Viewer (`WebPhoto.kt`) | The AVIF-Gallery approach, in the app: a black page, one `<img>` with `object-fit: contain`, and the file served straight from disk by `shouldInterceptRequest`. Nothing is decoded, scaled or re-encoded by us. On the TV: **4000×6000 in 987 / 1083 / 1084 ms** cold (three fresh launches), **175 ms** on a reopen, 1280×720 in **540 ms** cold and **38–97 ms** warm. |
+> | Grid and list previews (`HiddenWebAvif.kt`, below) | Unchanged: the AV1 decoder under 1920×1088, the headless canvas → WebP page above it. 0.8–4.8 s cold, 1–4 ms from cache. |
 > | The TCL C06's WebView | `com.google.android.webview 158.0.8127.92` — well past the Chromium 85 AVIF minimum. |
-> | Memory and speed cost on the TV | First 24 MP AVIF in a session: **7.8 s**; later ones **0.7–1.5 s**. Cost: **+52.8 MB** PSS (51.9 MB idle → 104.7 MB), and the Chromium renderer process stays resident after the WebView is destroyed. Details in [Verify on the TV](#verify-on-the-tv) and `STATUS.md`. |
+> | Cost on the TV | **90.3 MB** PSS with the 24 MP picture on screen (the old canvas rescue peaked at 104.7 MB); **85.8 MB** 30 s after closing the viewer, when `image web release` logs. Idle, with no WebView ever created, is 51.9 MB. |
+>
+> Two WebView-specific bugs had to be fixed to get here:
+> - A `loadDataWithBaseURL` load with an `https` base URL navigated to that URL instead of using the data, so the tab sat on `chrome-error://chromewebdata/` with no scripts. The page is now served by `shouldInterceptRequest` and loaded with `loadUrl`.
+> - `height: 100%` and then `100vh` on the `<img>` both collapsed to a **0 px** box in this WebView: the photo decoded (4000×6000 reported, correctly times) and then painted nothing. The page now sizes the image in pixels from its container (`fit()`), the only form that survived.
 
 ### Why
 
-The current AVIF path is: Rust (`avif-parse`) pulls the AV1 bitstream out of the
-container, `c2.android.av1.decoder` decodes it through MediaCodec, and
-`AvifStill.kt` converts the YUV frame to a bitmap by hand. When the codec
-rejects a file, returns no frame, or never answers, the viewer shows an error
-(or waits out the 20 s budget first). Android 11 has no AVIF still decoder in
-`BitmapFactory`, so there is nothing after it.
+This is the AVIF-Gallery design, which was measured to be the fastest route on
+this TV: hand the file to an `<img>` and let Chromium's decoder paint it. There
+is no `avif-parse`, no MediaCodec still, no YUV → bitmap conversion, no canvas,
+no WebP re-encode and no bitmap to allocate ourselves — and no 1920×1088 cap,
+because Chromium's software decoder has none.
 
-Chromium's WebView decodes AVIF itself. Embedding a page in the app that loads
-the file as an `<img>` works; the point of this change is to do that **inside
-the app, never shown to the user**: no browser, no visible view, no network, and
-the viewer still gets a normal bitmap, so zoom, pan, orientation and the photo
-LRU keep working unchanged.
+The previous AVIF viewer path did all of those: Rust pulled the AV1 bitstream
+out of the container, `c2.android.av1.decoder` decoded it, and the hidden page
+scaled it into a canvas and handed back WebP, which Kotlin turned into a
+`Bitmap`. The 4000×6000 sample took **7798 ms** that way (page 0.9 s, AV1
+decode 2026 ms, canvas + WebP 3717 ms), and 24 MP of bitmap, WebP and base64 sat
+in memory on top of it. The same file now takes **1084 ms**, most of which is
+Chromium reading and decoding it once.
 
-### Decode order
+The catch is that the picture is drawn by the WebView, so the viewer is a
+WebView page rather than a Compose `Image` for AVIF. Zoom, pan and the rest of
+the viewer's chrome are unchanged: the page scales its own `<img>`, and the
+Compose overlay (title, timings, action bar) draws above it.
 
-| Step | Who decodes | Notes |
+### Which path is used where
+
+| Where | Who decodes | Why |
 |---|---|---|
-| 1 | `AvifStill` (Rust container + MediaCodec) | Today's path, unchanged except the time budget drops **20 s → 4 s**, so a stuck decode hands over quickly. |
-| 2 | `decodeOnPlatform` (`BitmapFactory`) | Free on this TV (it returns null at once on Android 11) and the fast path on Android 12+, which decodes AVIF natively. |
-| 3 | **`HiddenWebAvif`** (new) | Chromium decodes, scales and re-encodes the picture; Kotlin turns it into a `Bitmap`. |
-| 4 | Error | Names what each step said, for example `<AV1 decoder message> <WebView message>`. |
+| Full-screen viewer, AVIF | **`WebPhoto`**: the WebView page's `<img>` | Fastest measured path (1.1 s for 24 MP) and no size ceiling. Nothing crosses the JavaScript bridge. |
+| Grid and list previews, AVIF | `AvifStill` (AV1 decoder) under 1920×1088, else `HiddenWebAvif` | A preview needs a real `Bitmap` to encode into the cache's JPEG; the headless page produces one. |
+| Everything else | `decodeAny` in `ImageViewer` | Untouched: platform JPEG above 8 MP, Rust below, HEIC through the platform, RAW from its embedded preview. |
 
-Grid and list thumbnails use the same ladder, at 320 px: the AV1 decoder when
-the still is inside its 1920×1088 limit (~0.8–1.5 s cold), the hidden WebView
-when it is not (~1–4.8 s cold). The YUV frame is read on a sampling grid for
-previews, which takes a 1080p still from 2.1 M pixel conversions to ~0.23 M.
-Each result is stored as one small JPEG, so the second visit is 1–4 ms and the
-WebView is not touched again.
+AVIF no longer reaches `decodeAny` at all: `ImageViewer` checks
+`MediaFormats.decodeRoute(path)` and mounts the page instead. That check is the
+same one-line switch the table above describes, so moving a format between the
+two paths is still a one-line change.
 
-Order is a one-line change in `decodeAny`. If the `avif token=` logs show the
-MediaCodec path is routinely slower than the WebView on your files, put
-`HiddenWebAvif.decode` first.
+### The viewer page
 
-### How the hidden WebView works
+The whole page is the gallery: black, one `<img>`, `object-fit: contain`.
+
+```html
+<style>
+  html, body { margin: 0; background: #000; overflow: hidden; }
+  #viewer { position: fixed; top: 0; right: 0; bottom: 0; left: 0; overflow: hidden; }
+  #img { position: absolute; top: 0; left: 0; object-fit: contain;
+         display: block; transform-origin: center center; }
+</style>
+<div id="viewer"><img id="img" alt=""></div>
+```
+
+- **Sized in pixels, not percentages.** `fit()` sets the image's width and
+  height from `#viewer.clientWidth/clientHeight` on load, on resize and before
+  every show. Percentages and `vh` both produced a zero-height box here.
+- **The bytes never touch JavaScript.** `showImage('/file/<id>')` is the whole
+  protocol; `shouldInterceptRequest` answers that path with a `FileInputStream`
+  as `image/avif`. No base64, no blob, no bridge payload.
+- **One WebView, released when idle.** Created on first use, destroyed 20 s
+  after the viewer is left (`image web release`), and immediately if its
+  renderer dies. Creating the page also releases the preview WebView, so only
+  one Chromium renderer is alive at a time on a 1 GB TV.
+- **The page reports what happened.** A 20 s timer turns a page that never
+  answers into a message instead of a spinner, and `img.onerror` becomes
+  "Chromium could not decode this picture."
+- **D-pad stays in Compose.** The WebView is not focusable and does not take
+  descendant focus, so arrows/OK/BACK keep working; `setTransform()` applies the
+  viewer's zoom and pan to the `<img>`.
+
+### How the headless thumbnail path works
 
 ```
 ImageViewer (IO thread)
@@ -138,61 +173,23 @@ Rules the implementation keeps (do not relax them without a reason):
   rotation/mirror boxes and colour conversion itself). Confirm with a rotated
   AVIF and a 10-bit AVIF on the TV; both are on the checklist below.
 
-### Apply the change
+### The files
 
-Five edits, one new file. Nothing in Rust changes, and no Gradle dependency is
-added (`android.webkit` is in the platform).
+Two Kotlin files, no Rust change, no Gradle dependency (`android.webkit` is in
+the platform).
 
-1. **New** `android/app/src/main/java/dev/vaultline/tv/core/HiddenWebAvif.kt`
-   (full file below).
-2. **`AvifStill.kt`**: `private const val BUDGET_MS = 20_000L` becomes
-   `private const val BUDGET_MS = 4_000L`.
-3. **`ImageViewer.kt`**: add `import dev.vaultline.tv.core.HiddenWebAvif`, and
-   replace the `Avif` branch of `decodeAny`:
-
-   ```kotlin
-   // before
-   MediaFormats.DecodeRoute.Avif -> AvifStill.decode(path, maxDim)
-       ?: decodeOnPlatform(path, maxDim)
-       ?: throw IllegalStateException(
-           AvifStill.lastError ?: "This AVIF could not be decoded on this TV."
-       )
-
-   // after
-   MediaFormats.DecodeRoute.Avif -> AvifStill.decode(path, maxDim)
-       ?: decodeOnPlatform(path, maxDim)
-       ?: HiddenWebAvif.decode(path, maxDim)
-       ?: throw IllegalStateException(
-           listOfNotNull(AvifStill.lastError, HiddenWebAvif.lastError)
-               .joinToString(" ")
-               .ifBlank { "This AVIF could not be decoded on this TV." }
-       )
-   ```
-
-4. **`MainActivity.kt`**: right after `ThumbnailStore.init(applicationContext)`
-   in `onCreate`, add `HiddenWebAvif.init(applicationContext)`, plus this
-   override in the class (import `android.content.ComponentCallbacks2`) so the
-   Chromium renderer is dropped under memory pressure:
-
-   ```kotlin
-   override fun onTrimMemory(level: Int) {
-       super.onTrimMemory(level)
-       if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) HiddenWebAvif.release()
-   }
-   ```
-
-   (Some of the `TRIM_MEMORY_*` constants are marked deprecated from API 34.
-   That is a warning, not a lint error, so `abortOnError` is not tripped.)
-
-5. **`proguard-rules.pro`**: release builds minify, and the bridge is called by
-   name from JavaScript, so keep it:
-
-   ```
-   -keepattributes JavascriptInterface
-   -keepclassmembers class dev.vaultline.tv.core.HiddenWebAvif$Bridge {
-       @android.webkit.JavascriptInterface <methods>;
-   }
-   ```
+- `core/WebPhoto.kt` (viewer): the single WebView, the page above, the request
+  hook, `show`/`setTransform`/`detach`, and a `Listener` that reports
+  `onLoaded(width, height, ms)` or `onFailed(message)` to the viewer.
+- `core/HiddenWebAvif.kt` (previews, full file below): unchanged from the
+  earlier change, still the headless canvas → WebP page.
+- `ui/ImageViewer.kt`: AVIF rows skip `decodeAny` and mount an `AndroidView`
+  with `WebPhoto.view()`; zoom/pan go to `WebPhoto.setTransform()`; DETAILS
+  shows the size the page reports.
+- `MainActivity.kt`: `WebPhoto.init()` happens in `WebPhoto.view()`'s context;
+  `HiddenWebAvif.init(applicationContext)` and the `onTrimMemory` override stay
+  for the preview path.
+- `proguard-rules.pro`: both JavaScript bridges are kept by name.
 
 #### `HiddenWebAvif.kt`
 
@@ -576,31 +573,34 @@ adb shell ps -A | grep -i -E "webview|sandboxed"
 Checklist (results are also in `STATUS.md`):
 
 - [x] `versionName` from step 1 is 85 or higher. Measured: 158.0.8127.92.
-- [x] A file that fails MediaCodec now opens through `avif web`. The 4000×6000
-      AVIF that used to stop at "This AVIF could not be decoded on this TV"
-      opens at 853×1280 in **7798 ms** cold (page load ~0.9 s, AV1 decode
-      2026 ms, canvas scale + WebP 3717 ms) and **1481 ms** / **673 ms** on the
-      next two WebView opens in the same session.
-- [x] PSS with a WebView decode finished: **104.7 MB** against **51.9 MB** with
-      the app on a folder and no WebView ever created — a delta of 52.8 MB. The
-      WebView is destroyed 30 s after the last decode (`avif web release` in
-      logcat), but the Chromium sandboxed renderer process is still alive two
-      minutes later (127 MB RSS), so the memory comes back only when Android
-      reclaims that cached process, not on `destroy()`.
+- [x] The 4000×6000 AVIF **draws on the panel**, not just decodes: `screencap`
+      of the TV shows the photo full-screen in the viewer with `1084 ms  1 / 1`,
+      the Compose title and action bar drawn above it. **987 / 1083 / 1084 ms**
+      across three fresh launches; **175 ms** when the page is already alive.
+      The old canvas rescue took 7798 ms for the same file.
+- [x] 1280×720 AVIF: **540 ms** with a cold page, **38–97 ms** warm (the page
+      cached and the file small). 10-bit 1280×720 renders correctly, colours
+      included; noise 1200×900 renders in 69 ms warm.
+- [x] PSS: **90.3 MB** with the 24 MP picture on screen, against 51.9 MB idle
+      with no WebView ever created, and **85.8 MB** 30 s after closing the
+      viewer when `image web release` logs. The old canvas rescue peaked at
+      104.7 MB. The Chromium renderer process still lingers after `destroy()`,
+      as it did before.
+- [x] D-pad works with the WebView on screen: NEXT stepped 4/6 → 5/6 → 6/6
+      (clamped at the end), BACK closed the viewer and the WebView released
+      30 s later, OK zoomed to 2× and the CSS transform clipped inside the
+      viewer's box.
+- [x] The other formats are untouched: a 1280 px JPEG still decodes through
+      `decodeAny` in 870 ms, and a folder of 6 AVIFs opened with no crash.
 - [ ] A truncated AVIF shows a typed message. **It does not**, on this WebView:
       Chromium decodes whatever the file contains and shows a partial picture.
-      A 2 KB head of a 2.5 MB 4000×6000 file opens in 0.7 s as a 4000×6000
-      image, with no error and no hang. The 12 s decode timeout was not
-      exercised by any file tried here.
+      `head_only.avif` (2 KB of a 4000×6000 file) and `big_trunc.avif` both
+      report 4000×6000 and paint, with no error and no hang. The 20 s page
+      timeout was not exercised by any file tried here.
 - [ ] A rotated/mirrored AVIF (`irot`/`imir`) shows upright. **Not tested.**
-- [x] A 10-bit AVIF opens — but through MediaCodec, not the WebView: a
-      1280×720 10-bit AVIF decodes in 839 ms on the AV1 decoder. Colour against
-      the JPEG of the same picture was **not** compared.
-- [ ] An AVIF with transparency shows through to the black viewer background.
-      **Not tested.**
-- [x] Step through AVIFs with NEXT: four files stepped in one session (two
-      through `avif web`, two through MediaCodec), no crash, no renderer kill.
-      The folder had six AVIFs, not ten.
+- [ ] An AVIF with transparency shows through to the black page background.
+      **Not tested** through this path (the page is black, so it should — but
+      that is reasoning, not a measurement).
 - [x] Nothing in `adb logcat` shows a network request, and the manifest has no
       `INTERNET` permission.
 
@@ -614,18 +614,22 @@ was the `chrome-error://chromewebdata/` load bug described above.
 
 ### Limits, stated plainly
 
-- The WebView path is a **rescue**, not a faster path. Worst case for a file
-  that defeats both decoders is about 4 s (MediaCodec) + the WebView cold start
-  + its own timeouts (8 s page, 12 s decode) before the error appears.
-- Cold start of the first WebView in a session also pays the WebView provider's
-  load: measured 7798 ms for the first 24 MP AVIF against 673–1481 ms for the
-  next two in the same session.
-- Re-encoding goes through WebP at quality 0.92, so the picture the viewer shows
-  is the decoded AVIF re-compressed once. Raise `WEBP_QUALITY` toward `1.0` if
-  that shows on a gradient; the cost is bytes through the JavaScript bridge.
-- Animated AVIF shows its first frame, as the MediaCodec path does.
-- AVIF thumbnails stay off. A WebView per grid cell on 939 MB of RAM is not
-  something to enable without the measurements above.
+- **The viewer shows a WebView's picture, not a `Bitmap`.** Zoom is a CSS
+  transform on the `<img>` (no re-decode), and the Compose overlay draws above
+  it, but anything that needs pixels in Kotlin (a future crop, histogram or
+  share sheet) has to ask the page, not the viewer. The old ladder
+  (`AvifStill` → `HiddenWebAvif`) is still in the tree for previews.
+- **Cold start is WebView start.** 987–1084 ms for the 24 MP file includes
+  creating the WebView and loading the page; the page is destroyed 20 s after
+  the viewer closes, so a later session pays it again. Reopening the same
+  picture while the page is alive costs 175 ms.
+- **The page decodes at the panel's size, not at a size we choose.** Chromium
+  decides the decode scale; there is no `maxDim` knob for AVIF any more (the
+  setting still governs JPEG/PNG/RAW).
+- Animated AVIF shows its first frame, as the MediaCodec path did.
+- **Previews above 1920×1088 still cost a WebView** (1–4.8 s cold, 1–4 ms
+  cached): one shared headless WebView, one decode at a time, and only for
+  files with nothing in the preview cache.
 
 ## Build and install
 

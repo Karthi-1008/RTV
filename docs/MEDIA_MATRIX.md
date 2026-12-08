@@ -168,31 +168,30 @@ Full-screen viewer on the same unit:
 | `avif_1920x1080.avif` (generated) | 1280×720 | 1346 ms |
 | `7904913070_avif.avif` (4000×6000) | refused: decoder max 1920×1088 | 335 ms (was 2618 ms, generic message) |
 | `7904913070_avif.jpg` (the same picture as JPEG) | 853×1280 | 667 ms |
-| `7904913070_avif.avif` 4000×6000, hidden WebView, first in a session | 853×1280 | 7798 ms |
-| the same AVIF, hidden WebView, next two opens | 853×1280 | 1481 ms, 673 ms |
+| `7904913070_avif.avif` 4000×6000, viewer page (`<img>`), three fresh launches | 640×960 on the panel | 987 ms, 1083 ms, 1084 ms |
+| the same AVIF, page already loaded | 640×960 on the panel | 175 ms |
+| `AvifTest2/small.avif` 1280×720, page cold / warm | 640×360 | 540 ms / 38–97 ms |
 | `camera_preview.cr2` | 960×1280 | 366 ms |
 
 The 96 MP file is the slowest photo on the unit and sits at about one second;
 the same file needed 2.5 s before the platform fast path was added.
 
-**AVIF has a decoder size ceiling, and one fallback past it.** Both AV1 decoders
-on this TV declare `<Limit name="size" ... max="1920x1088"/>`, so an AVIF
-larger than that cannot be decoded by hardware, and there is no pure-Rust AV1
-decoder for 32-bit ARM. Measured: 1920×1080 decodes (1346 ms), 2048×1536 and
-4000×6000 do not. The viewer checks the container's `ispe` size against the
-decoder's advertised limit and refuses the file in 0.1–0.3 s with the size, the
-limit and the `ffmpeg` line, instead of spending ~2 s inside
-`OMX.MS.AV1.Decoder` and then showing a generic error.
+**AVIF in the viewer is drawn by Chromium, not decoded by us.** The viewer
+mounts a WebView whose page is a black `<img>` pointed at the file, which
+`shouldInterceptRequest` streams from disk. There is no MediaCodec step and no
+canvas round trip, so the TV's `<Limit name="size" max="1920x1088"/>` on both
+AV1 decoders no longer applies to the viewer: 4000×6000 opens in
+**987 / 1083 / 1084 ms** cold and **175 ms** once the page is alive, against
+**7798 ms** for the same file through the old canvas → WebP rescue. PSS is
+**90.3 MB** with the picture on screen (the canvas rescue peaked at 104.7 MB)
+and **85.8 MB** 30 s after the viewer closes, when the page is destroyed.
 
-After that refusal the viewer hands the file to a hidden in-app WebView
-(`com.google.android.webview 158.0.8127.92`), where Chromium decodes it in
-software: the 4000×6000 file opens at 853×1280 in **7798 ms** on the first use
-in a session and **673–1481 ms** afterwards. That rescue is not free: PSS goes
-from **51.9 MB** (app on a folder, no WebView) to **104.7 MB**, and the Chromium
-sandboxed renderer stays resident after the WebView is destroyed, so the memory
-returns only when Android reclaims that cached process. A truncated AVIF does
-not produce an error through this path — Chromium decodes the bytes it has and
-shows a partial picture (2 KB of a 2.5 MB file opened in 0.7 s).
+Grid previews still go through the AV1 decoders, so the ceiling still applies
+there: under 1920×1088 the hardware decoder renders the still (0.8–1.5 s), above
+it a shared headless WebView does (1–4.8 s), and the result is cached as one
+small JPEG. A truncated AVIF produces no error on either WebView path —
+Chromium decodes the bytes it has and shows a partial picture (2 KB of a 2.5 MB
+file opens as 4000×6000).
 
 ## Subtitles
 

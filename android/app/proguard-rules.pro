@@ -11,5 +11,10 @@
     @android.webkit.JavascriptInterface <methods>;
 }
 
+# The viewer page calls this bridge by name too.
+-keepclassmembers class dev.vaultline.tv.core.WebPhoto$Bridge {
+    @android.webkit.JavascriptInterface <methods>;
+}
+
 # Compose keeps its own consumer rules; nothing else is reflected over.
 -dontwarn org.jetbrains.annotations.**
