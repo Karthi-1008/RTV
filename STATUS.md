@@ -83,7 +83,7 @@ Other measured facts:
 | 20 MP JPEG (5472×3648) → 1280×853 | 869 ms and 895 ms on two opens |
 | 4-item folder listing | core 0–5 ms, wall 53–60 ms |
 | App PSS after browsing 10k | ~69 MB total, Java heap 16.8 MB |
-| APK size, armeabi-v7a only | 7.1 MB (was 4.9 MB before the JPEG decoder and EXIF support) |
+| APK size, default `tools/build.sh` (three ABIs) | 9.5 MB, 9,972,361 bytes (was 4.9 MB with one ABI, before the JPEG decoder and EXIF support) |
 | APK size, three ABIs | see `tools/build.sh` output |
 
 ## Phase state
