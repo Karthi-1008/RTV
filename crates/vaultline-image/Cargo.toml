@@ -23,8 +23,21 @@ image = { version = "0.25", default-features = false, features = [
     "hdr",
     "exr",
     "qoi",
+    "ff",
 ] }
 # JPEG gets its own decoder because it can scale during decode (DCT scaling).
 # That is what lets a 20 MP camera JPEG open on a 1 GB TV without a 80 MB buffer.
 jpeg-decoder = "0.3"
 avif-parse = "2.1"
+
+# JPEG XL and JPEG 2000: the two stills the `image` crate cannot decode. Both are
+# cargo features so a build problem in one can be cut out with
+# `--no-default-features` (see src/extra.rs). JPEG XL renders into f32 channels
+# and is capped at 8 MP; JPEG 2000 decodes at a reduced resolution.
+jxl-oxide = { version = "0.11", default-features = false, optional = true }
+jpeg2k = { version = "0.9", default-features = false, features = ["openjp2"], optional = true }
+
+[features]
+default = ["jxl", "jp2"]
+jxl = ["dep:jxl-oxide"]
+jp2 = ["dep:jpeg2k"]

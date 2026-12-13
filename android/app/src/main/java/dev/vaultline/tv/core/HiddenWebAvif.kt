@@ -278,12 +278,12 @@ object HiddenWebAvif {
         if (url.path != "/file/${pending.id}") return refuse()
         return try {
             WebResourceResponse(
-                "image/avif",
+                MediaFormats.mimeOf(pending.file.path),
                 null,
                 200,
                 "OK",
                 mapOf("Cache-Control" to "no-store"),
-                FileInputStream(pending.file),
+                MediaFormats.openForWeb(pending.file.path),
             )
         } catch (e: IOException) {
             refuse()

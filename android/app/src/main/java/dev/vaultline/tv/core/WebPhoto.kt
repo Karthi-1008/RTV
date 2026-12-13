@@ -334,7 +334,7 @@ object WebPhoto {
         if (url.path != "/file/$id") return refuse()
         return try {
             WebResourceResponse(
-                "image/avif",
+                MediaFormats.mimeOf(path),
                 null,
                 200,
                 "OK",
@@ -342,7 +342,7 @@ object WebPhoto {
                 // viewer steps back to it, without pinning a 24 MP image in its
                 // cache for the rest of the session.
                 mapOf("Cache-Control" to "max-age=30"),
-                FileInputStream(File(path)),
+                MediaFormats.openForWeb(path),
             )
         } catch (e: IOException) {
             refuse()

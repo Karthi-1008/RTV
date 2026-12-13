@@ -25,7 +25,9 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -33,6 +35,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -40,14 +43,19 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.vaultline.core.NativeBridge
+import dev.vaultline.tv.core.FileOps
 import dev.vaultline.tv.core.ThumbnailStore
+import dev.vaultline.tv.core.VolumeWatcher
+import dev.vaultline.tv.data.FileClipboard
 import dev.vaultline.tv.data.FileRow
 import dev.vaultline.tv.data.SettingsStore
 import dev.vaultline.tv.data.SortKey
@@ -55,7 +63,10 @@ import dev.vaultline.tv.data.StatInfo
 import dev.vaultline.tv.data.StorageRepository
 import dev.vaultline.tv.data.ViewMode
 import dev.vaultline.tv.data.VolumeInfo
+import dev.vaultline.tv.data.VolumeState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -104,6 +115,25 @@ fun BrowserScreen(
     var wallMs by remember { mutableIntStateOf(0) }
     var stats by remember { mutableStateOf<Map<String, StatInfo>>(emptyMap()) }
 
+    // File operations: marks, select mode, the second action-bar page, and the
+    // running operation. The clipboard itself is app-wide (FileClipboard).
+    var marked by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var selectMode by remember { mutableStateOf(false) }
+    var barPage by remember { mutableIntStateOf(0) }
+    var banner by remember { mutableStateOf<String?>(null) }
+    var confirmDelete by remember { mutableStateOf<List<FileRow>?>(null) }
+    var deleteChoice by remember { mutableIntStateOf(0) }
+    var opState by remember { mutableStateOf<FileOps.Progress?>(null) }
+    var opToken by remember { mutableStateOf(FileOps.CancelToken()) }
+    var keepSelection by remember { mutableStateOf(false) }
+    val clipboard = FileClipboard.current.value
+    val cutPaths = remember(clipboard) { FileClipboard.cutPaths() }
+
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val watcher = remember { VolumeWatcher(context, repo) }
+    DisposableEffect(watcher) { onDispose { watcher.stop() } }
+
     val gridState = rememberLazyGridState()
     val listState = rememberLazyListState()
     val focusRequester = remember { FocusRequester() }
@@ -116,6 +146,7 @@ fun BrowserScreen(
             runCatching { repo.volumes() }.getOrDefault(emptyList())
         }
         volumes = loaded
+        watcher.start(loaded)
         if (loaded.isNotEmpty()) {
             val start = initialPath?.takeIf { it.isNotBlank() && java.io.File(it).exists() }
             val index = start?.let { target ->
@@ -153,7 +184,8 @@ fun BrowserScreen(
         rows = parsedRows
         error = parsedError
         nativeMs = ms
-        selected = 0
+        selected = if (keepSelection) selected.coerceIn(0, (parsedRows.size - 1).coerceAtLeast(0)) else 0
+        keepSelection = false
         loading = false
         android.util.Log.i(
             "Vaultline",
@@ -206,6 +238,15 @@ fun BrowserScreen(
         runCatching { focusRequester.requestFocus() }
     }
 
+    LaunchedEffect(path) { marked = emptySet() }
+
+    // Messages fade on their own; a newer one restarts the clock.
+    LaunchedEffect(banner) {
+        val shown = banner ?: return@LaunchedEffect
+        delay(5_000)
+        if (banner == shown) banner = null
+    }
+
     fun goUp(): Boolean {
         val root = volume?.path?.trimEnd('/') ?: return false
         val current = path.trimEnd('/')
@@ -253,6 +294,10 @@ fun BrowserScreen(
 
     fun applyVolume(index: Int) {
         val target = volumes.getOrNull(index) ?: return
+        if (!target.usable) {
+            banner = "${target.label}: ${target.note.ifEmpty { target.typeLabel.lowercase() }}"
+            return
+        }
         volumeIndex = index
         railIndex = index
         path = target.path
@@ -260,14 +305,145 @@ fun BrowserScreen(
         selected = 0
     }
 
-    val barItems = listOf(
+    // --- file operations --------------------------------------------------------
+
+    fun countText(n: Int) = if (n == 1) "1 item" else "$n items"
+
+    // Marked rows win; with nothing marked the focused row is the target, so one
+    // file needs no marking at all.
+    fun targets(): List<FileRow> =
+        if (marked.isNotEmpty()) rows.filter { it.path in marked }
+        else listOfNotNull(rows.getOrNull(selected))
+
+    fun toggleMark() {
+        val row = rows.getOrNull(selected) ?: return
+        marked = if (row.path in marked) marked - row.path else marked + row.path
+        selected = (selected + 1).coerceAtMost(rows.lastIndex.coerceAtLeast(0))
+    }
+
+    fun markAll() {
+        marked = if (marked.size == rows.size) emptySet() else rows.mapTo(HashSet()) { it.path }
+    }
+
+    val readOnlyMessage =
+        "This drive is read-only. This TV mounts NTFS sticks read-only, so you can copy from it but not change it."
+
+    fun copyToClipboard(cut: Boolean) {
+        val chosen = targets()
+        if (chosen.isEmpty()) {
+            banner = "Nothing to ${if (cut) "cut" else "copy"} here."
+            return
+        }
+        if (cut && volume?.readOnly == true) {
+            banner = "$readOnlyMessage Use COPY instead."
+            return
+        }
+        FileClipboard.set(
+            if (cut) FileClipboard.Mode.Cut else FileClipboard.Mode.Copy,
+            chosen.map { FileClipboard.Item(it.path, it.name, it.isDir) },
+            volume?.path.orEmpty(),
+        )
+        banner = "${if (cut) "Cut" else "Copied"} ${countText(chosen.size)}. Open the destination, then choose PASTE."
+        marked = emptySet()
+        selectMode = false
+        zone = Zone.Content
+    }
+
+    fun pasteHere() {
+        val clip = FileClipboard.current.value
+        if (clip == null) {
+            banner = "The clipboard is empty. Choose COPY or CUT on a file first."
+            return
+        }
+        val dest = volume
+        if (dest == null || !dest.usable) {
+            banner = "This folder is not on a drive that can be written to."
+            return
+        }
+        if (dest.readOnly) {
+            banner = readOnlyMessage
+            return
+        }
+        if (clip.mode == FileClipboard.Mode.Cut &&
+            clip.items.all { it.path.substringBeforeLast('/') == path.trimEnd('/') }
+        ) {
+            banner = "Those items are already in this folder."
+            return
+        }
+        val token = FileOps.CancelToken()
+        opToken = token
+        scope.launch {
+            opState = FileOps.Progress("Preparing", "", 0, 0, 0, 0, 0, 0)
+            val outcome = FileOps.paste(
+                clip = clip,
+                destDir = path,
+                destRemovable = dest.removable,
+                sameVolume = clip.sourceVolume == dest.path,
+                token = token,
+            ) { opState = it }
+            opState = null
+            banner = outcome.message
+            if (outcome.ok && clip.mode == FileClipboard.Mode.Cut) FileClipboard.clear()
+            marked = emptySet()
+            keepSelection = true
+            refreshToken += 1
+            watcher.kick(force = true)
+        }
+    }
+
+    fun requestDelete() {
+        val chosen = targets()
+        if (chosen.isEmpty()) return
+        if (volume?.readOnly == true) {
+            banner = readOnlyMessage
+            return
+        }
+        deleteChoice = 0
+        confirmDelete = chosen
+    }
+
+    fun startDelete(list: List<FileRow>) {
+        val token = FileOps.CancelToken()
+        opToken = token
+        scope.launch {
+            opState = FileOps.Progress("Deleting", "", 0, 0, 0, list.size, 0, 0)
+            val outcome = FileOps.delete(
+                items = list.map { FileClipboard.Item(it.path, it.name, it.isDir) },
+                token = token,
+            ) { opState = it }
+            opState = null
+            banner = outcome.message
+            val gone = list.mapTo(HashSet()) { it.path }
+            FileClipboard.current.value?.let { clip ->
+                if (clip.items.any { it.path in gone }) FileClipboard.clear()
+            }
+            marked = emptySet()
+            selectMode = false
+            keepSelection = true
+            refreshToken += 1
+            watcher.kick(force = true)
+        }
+    }
+
+    val browseItems = listOf(
         BarItem("UP"),
         BarItem("SORT", sortKey.label),
         BarItem("ORDER", if (sortDesc) "DESC" else "ASC"),
         BarItem("LAYOUT", if (mode == ViewMode.Grid) "GRID" else "LIST"),
         BarItem("RESCAN"),
         BarItem("SETTINGS"),
+        BarItem("FILES", clipboard?.let { "${it.items.size}" }),
     )
+    val fileItems = listOf(
+        BarItem("BACK"),
+        BarItem("SELECT", if (selectMode) "ON" else "OFF"),
+        BarItem("ALL", if (marked.isNotEmpty()) "${marked.size}" else null),
+        BarItem("COPY"),
+        BarItem("CUT"),
+        BarItem("PASTE", clipboard?.let { "${it.items.size}" }),
+        BarItem("DELETE"),
+    )
+    val barItems = if (barPage == 0) browseItems else fileItems
 
     // Everything the remote's missing MENU key used to open is a button now, so
     // these also have to persist: the bar and Settings write the same state.
@@ -275,7 +451,7 @@ fun BrowserScreen(
         settings.set { it.copy(layout = mode, sort = sortKey, sortDesc = sortDesc) }
     }
 
-    fun runBarAction(i: Int) {
+    fun runBrowseAction(i: Int) {
         when (i) {
             0 -> if (!goUp()) confirmExit = true
             1 -> {
@@ -292,6 +468,87 @@ fun BrowserScreen(
             }
             4 -> refreshToken += 1
             5 -> showSettings = true
+            6 -> {
+                barPage = 1
+                barIndex = 1
+            }
+        }
+    }
+
+    fun runFileAction(i: Int) {
+        when (i) {
+            0 -> {
+                barPage = 0
+                barIndex = 6
+            }
+            1 -> {
+                selectMode = !selectMode
+                if (selectMode) zone = Zone.Content
+            }
+            2 -> markAll()
+            3 -> copyToClipboard(false)
+            4 -> copyToClipboard(true)
+            5 -> pasteHere()
+            6 -> requestDelete()
+        }
+    }
+
+    fun runBarAction(i: Int) {
+        if (barPage == 0) runBrowseAction(i) else runFileAction(i)
+    }
+
+    // Drives appearing and disappearing while the app is open. A drive that
+    // became readable is announced and put under the rail cursor; if the user
+    // is idle at a volume root it is opened outright.
+    LaunchedEffect(watcher) {
+        watcher.updates.collect { update ->
+            val previousId = volumes.getOrNull(volumeIndex)?.id
+            val previousRail = volumes.getOrNull(railIndex)?.id
+            volumes = update.volumes
+
+            val keep = update.volumes.indexOfFirst { it.id == previousId }
+            val stillThere = update.volumes.getOrNull(keep)?.usable == true
+            if (previousId != null && !stillThere) {
+                val fallback = update.volumes.indexOfFirst { it.primary && it.usable }
+                    .takeIf { it >= 0 } ?: update.volumes.indexOfFirst { it.usable }
+                if (fallback >= 0) {
+                    volumeIndex = fallback
+                    railIndex = fallback
+                    path = update.volumes[fallback].path
+                    selected = 0
+                    zone = Zone.Content
+                    marked = emptySet()
+                } else {
+                    rows = emptyList()
+                    path = ""
+                    error = LoadError("no_volumes", "No storage volumes are visible yet.")
+                }
+                update.removed.firstOrNull()?.let { banner = "${it.label} was removed." }
+            } else {
+                if (keep >= 0) volumeIndex = keep
+                railIndex = update.volumes.indexOfFirst { it.id == previousRail }
+                    .takeIf { it >= 0 } ?: volumeIndex
+            }
+
+            update.problem.firstOrNull()?.let { bad ->
+                banner = if (bad.state == VolumeState.Waiting) {
+                    "USB drive detected. Waiting for Android to mount it…"
+                } else {
+                    "${bad.label}: ${bad.note}"
+                }
+            }
+
+            update.ready.firstOrNull()?.let { fresh ->
+                val index = update.volumes.indexOfFirst { it.id == fresh.id }
+                val idle = !showSettings && detailsFor == null && photoSet == null &&
+                    playingFile == null && textFile == null && !confirmExit &&
+                    confirmDelete == null && opState == null && zone != Zone.Bar &&
+                    path == update.volumes.getOrNull(volumeIndex)?.path
+                banner = "${fresh.label} connected · ${fresh.typeLabel.lowercase()}"
+                if (index >= 0) {
+                    if (idle) applyVolume(index) else railIndex = index
+                }
+            }
         }
     }
 
@@ -304,6 +561,8 @@ fun BrowserScreen(
 
     BackHandler {
         when {
+            opState != null -> opToken.cancelled = true
+            confirmDelete != null -> confirmDelete = null
             showSettings -> {
                 showSettings = false
                 syncFromSettings()
@@ -313,6 +572,7 @@ fun BrowserScreen(
             confirmExit -> confirmExit = false
             zone == Zone.Bar -> zone = Zone.Content
             zone == Zone.Rail -> zone = Zone.Content
+            selectMode -> selectMode = false
             !goUp() -> confirmExit = true
         }
     }
@@ -326,6 +586,26 @@ fun BrowserScreen(
         fun handleKey(event: KeyEvent, columns: Int): Boolean {
             if (event.type != KeyEventType.KeyDown) return false
             val repeat = event.nativeKeyEvent.repeatCount > 0
+
+            // A running copy/delete owns the screen; BACK (BackHandler) cancels it.
+            if (opState != null) return true
+
+            confirmDelete?.let { pending ->
+                return when (event.key) {
+                    Key.DirectionLeft, Key.DirectionRight -> {
+                        deleteChoice = 1 - deleteChoice
+                        true
+                    }
+                    Key.DirectionCenter, Key.Enter -> {
+                        if (!repeat) {
+                            confirmDelete = null
+                            if (deleteChoice == 1) startDelete(pending)
+                        }
+                        true
+                    }
+                    else -> false
+                }
+            }
 
             if (confirmExit) {
                 return when (event.key) {
@@ -351,6 +631,31 @@ fun BrowserScreen(
                     }
                     else -> false
                 }
+            }
+
+            // USB keyboard shortcuts. The remote reaches all of this through the
+            // action bar's FILES page instead.
+            if (event.isCtrlPressed) {
+                when (event.key) {
+                    Key.C -> { if (!repeat) copyToClipboard(false); return true }
+                    Key.X -> { if (!repeat) copyToClipboard(true); return true }
+                    Key.V -> { if (!repeat) pasteHere(); return true }
+                    Key.A -> { if (!repeat) markAll(); return true }
+                    else -> {}
+                }
+            }
+            when (event.key) {
+                // Key.Delete is Backspace on this keyboard map; 112 is the
+                // Android keycode for the forward-delete key.
+                Key.Delete, Key(112) -> {
+                    if (!repeat) requestDelete()
+                    return true
+                }
+                Key.Spacebar, Key.Insert -> if (zone == Zone.Content) {
+                    if (!repeat) toggleMark()
+                    return true
+                }
+                else -> {}
             }
 
             if (zone == Zone.Bar) {
@@ -432,7 +737,9 @@ fun BrowserScreen(
                 }
                 Key.DirectionCenter, Key.Enter -> {
                     if (!repeat) {
-                        if (zone == Zone.Rail) applyVolume(railIndex) else open(selected)
+                        if (zone == Zone.Rail) applyVolume(railIndex)
+                        else if (selectMode) toggleMark()
+                        else open(selected)
                     }
                     true
                 }
@@ -487,7 +794,7 @@ fun BrowserScreen(
                         VolumeRow(
                             volume = item,
                             focused = zone == Zone.Rail && railIndex == index,
-                            freeText = bytes(item.free),
+                            freeText = if (item.usable) bytes(item.free) else item.note,
                             totalText = bytes(item.total),
                         )
                         Spacer(Modifier.height(8.dp))
@@ -522,6 +829,8 @@ fun BrowserScreen(
                                     stat = stats[rows[index].path],
                                     thumbs = settings.current.value.thumbnails,
                                     quality = settings.current.value.thumbnailQuality,
+                                    marked = rows[index].path in marked,
+                                    cut = rows[index].path in cutPaths,
                                 )
                             }
                         }
@@ -534,11 +843,20 @@ fun BrowserScreen(
                             stats = stats,
                             thumbs = settings.current.value.thumbnails,
                             quality = settings.current.value.thumbnailQuality,
+                            marked = marked,
+                            cutPaths = cutPaths,
                         )
                     }
                 }
             }
 
+            val barMessage = banner ?: if (selectMode) {
+                "SELECT MODE · ${marked.size} marked · OK marks or unmarks · BACK leaves select mode"
+            } else null
+            barMessage?.let {
+                InfoBanner(it)
+                Spacer(Modifier.height(6.dp))
+            }
             ActionBar(
                 items = barItems,
                 index = barIndex,
@@ -583,6 +901,16 @@ fun BrowserScreen(
                 onExit = onExit,
             )
         }
+
+        confirmDelete?.let { pending ->
+            DeleteOverlay(
+                count = pending.size,
+                firstName = pending.firstOrNull()?.name.orEmpty(),
+                choice = deleteChoice,
+            )
+        }
+
+        opState?.let { OperationOverlay(it) }
 
         photoSet?.let { gallery ->
             ImageViewer(
@@ -636,8 +964,10 @@ private fun GridCell(
     stat: StatInfo?,
     thumbs: Boolean,
     quality: Int,
+    marked: Boolean = false,
+    cut: Boolean = false,
 ) {
-    FocusFrame(focused, Modifier.height(202.dp).fillMaxWidth()) {
+    FocusFrame(focused, Modifier.height(202.dp).fillMaxWidth().alpha(if (cut) 0.45f else 1f)) {
         Column(Modifier.fillMaxSize()) {
             // The preview owns the top of the cell: a folder of photos is scanned
             // by picture, not by filename, on a 10-foot screen.
@@ -663,6 +993,9 @@ private fun GridCell(
                         Modifier.size(34.dp),
                         tint = if (focused) Vault.Accent else Vault.TextSecondary,
                     )
+                }
+                if (marked) {
+                    Box(Modifier.align(Alignment.TopEnd).padding(6.dp)) { MarkBadge() }
                 }
             }
             Column(Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 9.dp)) {
@@ -696,6 +1029,8 @@ private fun LazyColumnRows(
     stats: Map<String, StatInfo>,
     thumbs: Boolean,
     quality: Int,
+    marked: Set<String> = emptySet(),
+    cutPaths: Set<String> = emptySet(),
 ) {
     androidx.compose.foundation.lazy.LazyColumn(
         state = state,
@@ -709,8 +1044,15 @@ private fun LazyColumnRows(
                 Modifier
                     .fillMaxWidth()
                     .height(42.dp)
+                    .alpha(if (row.path in cutPaths) 0.45f else 1f)
                     .clip(RoundedCornerShape(2.dp))
-                    .background(if (isFocused) Vault.SurfaceRaised else Color.Transparent)
+                    .background(
+                        when {
+                            isFocused -> Vault.SurfaceRaised
+                            row.path in marked -> Vault.Surface
+                            else -> Color.Transparent
+                        },
+                    )
                     .border(
                         width = if (isFocused) 2.dp else 0.dp,
                         color = if (isFocused) Vault.Accent else Color.Transparent,
@@ -719,6 +1061,10 @@ private fun LazyColumnRows(
                     .padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (row.path in marked) {
+                    MarkBadge(18.dp)
+                    Spacer(Modifier.width(8.dp))
+                }
                 if (row.cls == "image" || row.cls == "video") {
                     Box(
                         Modifier

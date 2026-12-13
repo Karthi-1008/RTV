@@ -4,6 +4,8 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.hardware.usb.UsbConstants
+import android.hardware.usb.UsbManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -29,11 +31,58 @@ class StorageRepository(private val context: Context) {
                 PackageManager.PERMISSION_GRANTED
         }
 
+    /**
+     * Every drive Android knows about, in any state. A stick the kernel cannot
+     * mount (exFAT, ext4 on this TV) is listed with a reason instead of being
+     * hidden, and a USB mass-storage device that has not been mounted *yet* is
+     * listed as "waiting", so plugging a stick in is visible immediately.
+     */
     fun volumes(): List<VolumeInfo> {
         val manager = context.getSystemService(StorageManager::class.java) ?: return emptyList()
         val result = ArrayList<VolumeInfo>()
+        var removableSeen = 0
 
         for (volume in manager.storageVolumes) {
+            val state = volume.state ?: Environment.MEDIA_UNKNOWN
+            if (state == Environment.MEDIA_REMOVED || state == Environment.MEDIA_BAD_REMOVAL) continue
+            val removable = !volume.isPrimary && volume.isRemovable
+            if (removable) removableSeen += 1
+
+            val label = if (volume.isPrimary) {
+                "Internal storage"
+            } else {
+                runCatching { volume.getDescription(context) }.getOrNull()?.takeIf { it.isNotBlank() }
+                    ?: "USB drive"
+            }
+
+            val mounted = state == Environment.MEDIA_MOUNTED || state == Environment.MEDIA_MOUNTED_READ_ONLY
+            if (!mounted) {
+                if (!removable) continue
+                val (pending, note) = when (state) {
+                    Environment.MEDIA_CHECKING -> VolumeState.Checking to "Android is checking this drive."
+                    Environment.MEDIA_EJECTING -> VolumeState.Ejecting to "This drive is being ejected."
+                    Environment.MEDIA_NOFS, Environment.MEDIA_UNMOUNTABLE ->
+                        VolumeState.Unsupported to
+                            "This TV cannot read the drive's filesystem. FAT32 and NTFS usually work; exFAT and ext4 may not."
+                    else -> VolumeState.Unmounted to "This drive is not mounted. Unplug it and plug it in again."
+                }
+                result += VolumeInfo(
+                    id = volume.uuid ?: "unmounted:$label:$state",
+                    label = label,
+                    path = "",
+                    fsType = "",
+                    removable = true,
+                    primary = false,
+                    total = 0L,
+                    free = 0L,
+                    readOnly = true,
+                    state = pending,
+                    note = note,
+                    usb = true,
+                )
+                continue
+            }
+
             val dir: File = (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 volume.directory
             } else if (volume.isPrimary) {
@@ -41,7 +90,6 @@ class StorageRepository(private val context: Context) {
             } else {
                 null
             }) ?: continue
-
             if (!dir.exists()) continue
 
             val path = dir.absolutePath
@@ -64,22 +112,84 @@ class StorageRepository(private val context: Context) {
 
             result += VolumeInfo(
                 id = volume.uuid ?: path,
-                label = if (volume.isPrimary) {
-                    "Internal storage"
-                } else {
-                    runCatching { volume.getDescription(context) }.getOrNull() ?: "USB drive"
-                },
+                label = label,
                 path = path,
                 fsType = fsType,
                 removable = volume.isRemovable,
                 primary = volume.isPrimary,
                 total = total,
                 free = free,
-                readOnly = !canWriteDirectory(path),
+                readOnly = state == Environment.MEDIA_MOUNTED_READ_ONLY ||
+                    !canWriteDirectory(path) ||
+                    runCatching { NativeBridge.volumeReadOnly(path) }.getOrDefault(false),
+                usb = removable,
             )
         }
 
-        return result.sortedWith(compareBy({ !it.primary }, { it.label.lowercase() }))
+        // USB mass-storage devices the storage service has not produced a volume
+        // for (yet). Matching is by count: more drives on the bus than removable
+        // volumes means the difference is still waiting or cannot be mounted.
+        val usbDrives = usbMassStorage()
+        val missing = usbDrives.size - removableSeen
+        if (missing > 0) {
+            for (drive in usbDrives.takeLast(missing)) {
+                result += VolumeInfo(
+                    id = "usb:${drive.id}",
+                    label = drive.label,
+                    path = "",
+                    fsType = "",
+                    removable = true,
+                    primary = false,
+                    total = 0L,
+                    free = 0L,
+                    readOnly = true,
+                    state = VolumeState.Waiting,
+                    note = "Android has not mounted this device. Give it a few seconds; if it stays, the drive has no readable filesystem or is an empty card reader.",
+                    usb = true,
+                )
+            }
+        }
+
+        // Two sticks with the same name must stay tellable apart in the rail.
+        val seen = HashMap<String, Int>()
+        val named = result.map { info ->
+            val n = (seen[info.label] ?: 0) + 1
+            seen[info.label] = n
+            if (n > 1) info.copy(label = "${info.label} $n") else info
+        }
+        return named.sortedWith(compareBy({ !it.primary }, { it.label.lowercase() }))
+    }
+
+    /**
+     * Cheap fingerprint of "which drives exist and in what state", so a poll
+     * only does the full scan (statfs, /proc/mounts) when something changed.
+     */
+    fun signature(): String {
+        val manager = context.getSystemService(StorageManager::class.java) ?: return ""
+        val storage = manager.storageVolumes.joinToString("|") { "${it.uuid}:${it.state}" }
+        return "$storage#${usbMassStorage().size}"
+    }
+
+    private data class UsbDrive(val id: String, val label: String)
+
+    private fun usbMassStorage(): List<UsbDrive> {
+        val usb = context.getSystemService(Context.USB_SERVICE) as? UsbManager ?: return emptyList()
+        return runCatching {
+            usb.deviceList.values
+                .filter { device ->
+                    (0 until device.interfaceCount).any {
+                        device.getInterface(it).interfaceClass == UsbConstants.USB_CLASS_MASS_STORAGE
+                    }
+                }
+                .sortedBy { it.deviceName }
+                .map { device ->
+                    // Names need USB permission on newer Android; fall back quietly.
+                    val name = runCatching {
+                        listOfNotNull(device.manufacturerName, device.productName).joinToString(" ").trim()
+                    }.getOrNull().orEmpty()
+                    UsbDrive(device.deviceName, name.ifEmpty { "USB storage device" })
+                }
+        }.getOrDefault(emptyList())
     }
 
     /**
@@ -89,7 +199,6 @@ class StorageRepository(private val context: Context) {
      */
     private fun canWriteDirectory(path: String): Boolean = try {
         Os.access(path, OsConstants.W_OK)
-        true
     } catch (t: Throwable) {
         false
     }

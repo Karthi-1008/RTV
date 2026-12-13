@@ -1,6 +1,6 @@
 # STATUS — Vaultline
 
-Updated 2026-12-07. Target device: TCL C06, MStar MT5867, Android 11, 720p, 1 GB RAM,
+Updated 2026-12-13. Target device: TCL C06, MStar MT5867, Android 11, 720p, 1 GB RAM,
 **armeabi-v7a only** (see `docs/DEVICE_REPORT.md`).
 
 ## Verified on the physical TV
@@ -45,6 +45,13 @@ Updated 2026-12-07. Target device: TCL C06, MStar MT5867, Android 11, 720p, 1 GB
 | Converted 10-bit H.264 and 4K files play | `tools/convert-for-tv.sh` → `avc1.640029` 1080p, `play ready` on both |
 | Video playback: 7.4 GB MKV from NTFS, hardware decode, chrome auto-hide | `v7_playing.png` |
 | All-files permission onboarding with adb fallback copy | code path + `appops` grant verified |
+| **FILES bar page** (SELECT/ALL/COPY/CUT/PASTE/DELETE) | page 1 ends with `FILES`; OK opened page 2 with all six labels; SELECT toggled `OFF`→`ON` |
+| **Copy and paste a folder** | banner “Copied 1 item. Open the destination, then choose PASTE.”, PASTE badge `1`; pasting into another folder created `sub (1)` with the same contents (plan → mkdir → 4 MB chunks → flush) |
+| **Delete asks first, Cancel focused** | “Delete this item?” · “There is no recycle bin. This cannot be undone.”, Cancel first; BACK closed it and the file stayed |
+| **Read-only NTFS is refused, not attempted** | rail `NTFS · READ-ONLY`, strip `READ-ONLY DRIVE`, DELETE answered with the read-only sentence and no dialog (detected from the mount table via `volumeReadOnly`, contract 3) |
+| **JPEG XL and JPEG 2000 open** | `benchimg` JXL 22–39 ms, JP2 20 ms, `rustBytes=3976`; viewer `decoded=31x32 ms=15/21`. `extra.rs` needed the `jpeg2k` `ImagePixelData` enum, not the struct the pack assumed |
+| **A PNG named `.jpg` opens** | `mislabelled.jpg` (PNG bytes) opened in 69 ms: the sniff retry only runs after the extension route fails, so the normal path costs nothing |
+| **SVG preview through the WebView** | `avif web path=…/sample.svg src=480x320 out=320x213 ms=1202` |
 
 ## Measured on the TV (bench binary + app timings)
 
@@ -92,11 +99,11 @@ Other measured facts:
 |---|---|
 | P0 Recon + hello-world on TV | **Done** |
 | P1 Foundations (workspace, FFI, build, design tokens) | **Done**, ADR-001 spike still open |
-| P2 Browse (internal + OS-mounted USB, sort, views, focus, text preview) | **Partial** — browsing and text preview work; search UI, watchers and index not built |
-| P3 Images | **Partial** — viewer + decode: any-resolution JPEG (scaled, platform fast path ≥ 8 MP), EXIF orientation, PNG/GIF/WebP/BMP/ICO/TGA/PNM/DDS/HDR/EXR/QOI/TIFF up to 24 MP whole-decode, HEIC through the platform decoder, AVIF previews through the platform AV1 decoder with the hidden-WebView rescue, AVIF viewing through a WebView `<img>` page, RAW through its embedded preview, **thumbnails for every one of those formats plus MPG/MXF video frames, with a warm-ahead pass and a memory + disk cache**; no JXL/JP2/SVG, no AVI/WMV preview (their codec id is `video/x-unknown`) |
+| P2 Browse (internal + OS-mounted USB, sort, views, focus, text preview) | **Partial** — browsing and text preview work; search UI and index not built; USB hotplug watcher built (`VolumeWatcher`) but its plug/unplug behaviour is **not yet verified on the TV** |
+| P3 Images | **Partial** — viewer + decode: any-resolution JPEG (scaled, platform fast path ≥ 8 MP), EXIF orientation, PNG/GIF/WebP/BMP/ICO via Rust under 8 MP and the platform's sampled decoder from 8 MP up (no ceiling; the 8 MP switch is unmeasured), TGA/PNM/DDS/HDR/EXR/QOI/farbfeld/TIFF up to 24 MP whole-decode, **JPEG XL (≤ 8 MP, viewer only), JPEG 2000 (reduced-size decode), SVG (WebView)**, content sniffing when a name lies, HEIC through the platform decoder, AVIF previews through the platform AV1 decoder with the hidden-WebView rescue, AVIF viewing through a WebView `<img>` page, RAW through its embedded preview, **thumbnails for every one of those formats plus MPG/MXF video frames, with a warm-ahead pass and a memory + disk cache**; no AVI/WMV preview (their codec id is `video/x-unknown`) |
 | P4 Video | **Partial** — Media3 hardware playback with decoder fallback, resume, seek, sidecar subtitles, codec-specific failure messages, 41-file measured matrix; HEVC Main10/AV1/VP9/MPEG-2/AVI verified; H.264 10-bit and 4:2:2 are hardware gaps; no HDR verification |
 | P5 Raw USB (Tier 2) | **Not started** — NTFS is read through the kernel's read-only mount |
-| P6 File operations | **Not started** |
+| P6 File operations | **Partial** — cut/copy/paste/delete with progress and cancel, never overwrites, read-only drives refused, via the FILES action-bar page and keyboard shortcuts; same-volume move, delete and a small copy verified on the TV; cancel, cross-drive move and writing to a writable stick **not yet verified**; no undo |
 | P7 Polish | **Partial** — settings page (layout/sort/thumbnails/detail/quality/JPEG path/resume/timings/cache/reset) and the on-screen action bar that removes the MENU requirement are done; baseline profile, TalkBack and 1-hour soak are not |
 
 ## Explicit gaps (do not assume these work)
@@ -111,8 +118,10 @@ Other measured facts:
 - Blurhash/skeleton placeholders while a preview decodes.
 - The `img.tiff` fixture (a 32-bit TIFF the `tiff` crate rejects) has no
   preview or full decode; `pil_16bit.tiff` and `pil_rgb.tiff` both work.
-- JPEG XL, JPEG 2000, SVG. HEIC works through the Android platform decoder,
-  and AVIF through the platform AV1 decoder, not Rust.
+- JPEG XL above 8 MP is refused with a typed message; JPEG XL, HDR and EXR have
+  no grid preview; HDR/PQ JPEG XL is shown unmapped; SVG without an intrinsic size
+  may get no preview. HEIC works through the Android platform decoder, and AVIF
+  through the platform AV1 decoder, not Rust.
 - RAW is shown from its embedded camera JPEG (what the camera LCD shows). Full
   demosaic, highlight recovery and colour matrices would need a `rawler`-class
   pipeline and far more RAM than this device has.
@@ -122,11 +131,14 @@ Other measured facts:
   and the audio track is skipped (silent), rather than failing the whole file.
 - H.264 10-bit (High 10) and High 4:2:2, and any 4K file: hardware rejects them;
   the player explains which profile is at fault.
-- PNG/WebP/TIFF above 24 MP are refused with a typed message (whole-decode RAM
-  cost). JPEG has no such limit.
+- TIFF and the other Rust-only stills above 24 MP are refused with a typed message
+  (whole-decode RAM cost). JPEG, JPEG 2000 and, via the platform decoder, large
+  PNG/WebP/GIF/BMP/ICO have no such limit.
 - Track picker, subtitle delay, aspect modes, frame-rate matching.
 - Search from the UI (the native `search` entry point exists and is unused).
-- Copy/move/delete, progress tray, undo.
+- Undo / recycle bin for delete. Writing to exFAT and NTFS sticks (read-only here).
+- Unverified on the TV: BACK-cancel mid-copy and removal of the partial file, cross-drive
+  cut, USB unplug/replug while open, CUT/PASTE refusal on the read-only stick.
 - Tier 2 USB: raw UMS, MBR/GPT, FAT/exFAT/NTFS userspace drivers. Note this TV's
   kernel has **no exFAT** and mounts NTFS read-only, so Tier 2 is required for
   exFAT sticks and any NTFS write.
@@ -146,8 +158,11 @@ Other measured facts:
 ## Open risks
 
 - **RAM**: 939 MB total, `low_ram=true`. Compose baseline is ~69 MB PSS. JPEG is
-  decoded at a reduced DCT scale (no megapixel ceiling); PNG/WebP/BMP/TIFF/GIF are
-  decoded whole and capped at 24 MP with a typed message.
+  decoded at a reduced DCT scale (no megapixel ceiling). Large PNG/WebP/GIF/BMP/ICO
+  go through the platform's sampled decoder from 8 MP up (that switch point is a
+  starting value, not a measurement). TIFF, TGA, PNM, QOI, DDS, farbfeld, HDR and
+  EXR are decoded whole and capped at 24 MP with a typed message; JPEG 2000 decodes
+  at reduced size; JPEG XL is capped at 8 MP because it renders in f32.
 - **32-bit only**: no arm64 wins available on this unit; the arm64/x86_64 libs are
   for other devices and the emulator.
 - **Cold start ~1 s**: baseline profile not generated yet.

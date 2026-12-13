@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 
 use vaultline_vfs::{Entry, EntryKind, ListMode, Result, VirtualFs};
 
+pub mod ops;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaClass {
     Folder,
@@ -62,6 +64,10 @@ const IMAGE_EXT: &[&str] = &[
     "pbm", "tga", "hdr", "exr", "qoi", "svg", "avif", "heic", "heif", "jxl", "jp2", "j2k", "dng",
     "cr2", "cr3", "nef", "nrw", "arw", "srf", "sr2", "raf", "orf", "rw2", "pef", "srw", "3fr",
     "erf", "kdc", "mrw", "x3f", "iiq",
+    // Added with the format pack: JPEG/PNG aliases, farbfeld, JPEG 2000 and SVG
+    // variants, and more camera RAW containers that carry a JPEG preview.
+    "jfif", "jfi", "pjpeg", "pjp", "apng", "dib", "wbmp", "ff", "jpf", "jpx", "j2c", "jpc", "svgz",
+    "rwl", "dcr", "k25", "mef", "mos", "gpr", "fff",
 ];
 
 const VIDEO_EXT: &[&str] = &[

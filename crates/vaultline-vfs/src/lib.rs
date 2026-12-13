@@ -323,6 +323,52 @@ pub fn mount_fs_type(path: &str) -> Option<String> {
     by_id.or_else(|| by_prefix.map(|(_, t)| t))
 }
 
+/// True when the real block-device mount that holds `path` is mounted `ro`.
+///
+/// `Os.access(W_OK)` cannot answer this on this TV: `/storage/XXXX` is a FUSE /`
+/// sdcardfs view that always reports itself writable, while the ntfs mount under
+/// it is `ro` and every write fails with EACCES. So the answer comes from the
+/// options field of the underlying (non-FUSE) mount, exactly like the type above.
+pub fn mount_is_read_only(path: &str) -> bool {
+    let Ok(table) = fs::read_to_string("/proc/mounts") else {
+        return false;
+    };
+    let id = Path::new(path)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+
+    let mut by_id: Option<bool> = None;
+    let mut by_prefix: Option<(usize, bool)> = None;
+
+    for line in table.lines() {
+        let mut fields = line.split_whitespace();
+        let (Some(source), Some(mount_point), Some(fs_type), Some(options)) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        // FUSE/sdcardfs/tmpfs shims always say rw; only the real filesystem counts.
+        if matches!(fs_type, "fuse" | "sdcardfs" | "tmpfs" | "devpts" | "proc") {
+            continue;
+        }
+        let read_only = options.split(',').any(|option| option == "ro");
+
+        if id.len() >= 8 && (source.contains(&id) || mount_point.contains(&id)) {
+            by_id.get_or_insert(read_only);
+        }
+
+        if path == mount_point || path.starts_with(&format!("{mount_point}/")) {
+            let len = mount_point.len();
+            if by_prefix.as_ref().map(|(l, _)| len > *l).unwrap_or(true) {
+                by_prefix = Some((len, read_only));
+            }
+        }
+    }
+
+    by_id.or(by_prefix.map(|(_, read_only)| read_only)).unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

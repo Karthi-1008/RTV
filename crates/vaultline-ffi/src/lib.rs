@@ -26,7 +26,15 @@ use serde::Serialize;
 use vaultline_fs::{self as core_fs, MediaClass, SortDir, SortKey};
 use vaultline_vfs::{mount_fs_type, Entry, ListMode, OsFs, VirtualFs};
 
-const CONTRACT_VERSION: u32 = 1;
+mod fileops;
+mod sniff_ffi;
+
+/// 1 = base. 2 = file operations (`ops*`), `sniffImage`, and the extra error
+/// codes `read_only`, `no_space`, `exists`, `cross_device`, `into_self`,
+/// `too_many`, `too_deep`. 3 = `volumeReadOnly` (the FUSE shim hides the ro flag,
+/// so the mount table has to answer). Every earlier symbol and payload is
+/// unchanged.
+const CONTRACT_VERSION: u32 = 3;
 
 #[derive(Serialize)]
 struct EntryJson {
@@ -617,6 +625,26 @@ pub extern "system" fn Java_dev_vaultline_core_NativeBridge_volumeFsType<'l>(
     };
     let payload = guard(move || mount_fs_type(&path).unwrap_or_default());
     emit(&mut env, payload)
+}
+
+/// True when the underlying mount for `path` is read-only. `access(W_OK)` is
+/// not enough here: `/storage/XXXX` is a FUSE shim that claims to be writable
+/// while the ntfs mount under it is `ro`, so the mount table decides.
+#[no_mangle]
+pub extern "system" fn Java_dev_vaultline_core_NativeBridge_volumeReadOnly<'l>(
+    mut env: JNIEnv<'l>,
+    _this: JObject<'l>,
+    path: JString<'l>,
+) -> jni::sys::jboolean {
+    let Some(path) = read_java_string(&mut env, &path) else {
+        return 0;
+    };
+    match catch_unwind(AssertUnwindSafe(move || {
+        vaultline_vfs::mount_is_read_only(&path)
+    })) {
+        Ok(true) => 1,
+        _ => 0,
+    }
 }
 
 /// One-line human summary used by the status strip. Kept native so the wording

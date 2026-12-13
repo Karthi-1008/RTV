@@ -32,6 +32,13 @@ data class FileRow(
 /** Metadata fetched for the visible window after a names-only listing. */
 data class StatInfo(val size: Long, val modified: Long?)
 
+/**
+ * Where a drive is in its life. Only [Mounted] can be browsed; the others are
+ * shown in the rail with a plain-words reason instead of being hidden, so a
+ * stick this TV cannot read does not look like a stick the app failed to find.
+ */
+enum class VolumeState { Mounted, Checking, Ejecting, Unmounted, Unsupported, Waiting }
+
 data class VolumeInfo(
     val id: String,
     val label: String,
@@ -42,11 +49,25 @@ data class VolumeInfo(
     val total: Long,
     val free: Long,
     val readOnly: Boolean,
+    val state: VolumeState = VolumeState.Mounted,
+    /** One sentence for the rail and the banner when the drive is not browsable. */
+    val note: String = "",
+    /** True for sticks, card readers and disks that arrived over USB. */
+    val usb: Boolean = false,
 ) {
-    /** e.g. "NTFS · read-only", "ext4", "FUSE". */
+    val usable: Boolean get() = state == VolumeState.Mounted && path.isNotEmpty()
+
+    /** e.g. "NTFS · read-only", "ext4", "CHECKING DRIVE…". */
     val typeLabel: String
-        get() {
-            val base = fsType.uppercase().ifEmpty { if (primary) "INTERNAL" else "VOLUME" }
-            return if (readOnly) "$base · READ-ONLY" else base
+        get() = when (state) {
+            VolumeState.Mounted -> {
+                val base = fsType.uppercase().ifEmpty { if (primary) "INTERNAL" else "VOLUME" }
+                if (readOnly) "$base · READ-ONLY" else base
+            }
+            VolumeState.Checking -> "CHECKING DRIVE…"
+            VolumeState.Ejecting -> "EJECTING…"
+            VolumeState.Unmounted -> "NOT MOUNTED"
+            VolumeState.Unsupported -> "CAN'T READ FILESYSTEM"
+            VolumeState.Waiting -> "WAITING FOR ANDROID…"
         }
 }

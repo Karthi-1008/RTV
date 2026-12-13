@@ -343,9 +343,10 @@ object ThumbnailStore {
                 MediaFormats.ThumbRoute.PlatformImage -> platformImage(path, width, quality)
                 MediaFormats.ThumbRoute.Jpeg -> jpegThumb(path, width, quality)
                 MediaFormats.ThumbRoute.Avif -> avifThumb(path, width, quality)
+                MediaFormats.ThumbRoute.Svg -> svgThumb(path, width, quality)
                 MediaFormats.ThumbRoute.Rust -> {
                     producedSource = "rust"
-                    NativeBridge.thumbnailImage(path, width, quality)
+                    rustOrPlatformStill(path, width, quality)
                 }
             }
         } catch (t: Throwable) {
@@ -371,6 +372,46 @@ object ThumbnailStore {
                 producedSource = "rust"
                 NativeBridge.thumbnailImage(path, width, quality)
             }
+    }
+
+    /**
+     * PNG/WebP/GIF/BMP/ICO and the Rust-only formats. Rust decodes whole images
+     * and refuses anything over 24 MP, so big Skia-readable files (and any Rust
+     * failure on one) use the platform's sampled decoder instead; the pixels are
+     * still encoded to JPEG by Rust like every other cache entry.
+     */
+    private fun rustOrPlatformStill(path: String, width: Int, quality: Int): ByteArray? {
+        val skia = MediaFormats.isSkiaStill(MediaFormats.extensionOf(path))
+        if (skia && MediaFormats.usePlatformStill(MediaFormats.boundsOf(path))) {
+            platformStillThumb(path, width, quality)?.let {
+                producedSource = "platform"
+                return it
+            }
+        }
+        val rust = NativeBridge.thumbnailImage(path, width, quality)
+        if (rust != null && jpegOf(rust) != null) return rust
+        if (skia) {
+            platformStillThumb(path, width, quality)?.let {
+                producedSource = "platform"
+                return it
+            }
+        }
+        return rust
+    }
+
+    private fun platformStillThumb(path: String, width: Int, quality: Int): ByteArray? {
+        val bitmap = runCatching { ImageDecode.decodePlatform(path, width) }.getOrNull() ?: return null
+        return bitmapToJpeg(bitmap, quality).also { bitmap.recycle() }
+    }
+
+    /** SVG preview: Chromium draws it in the shared hidden WebView, Rust encodes it. */
+    private fun svgThumb(path: String, width: Int, quality: Int): ByteArray? {
+        producedSource = "svg"
+        val bitmap = HiddenWebAvif.decode(path, width) ?: run {
+            Log.i("Vaultline", "svg thumb none path=$path why=${HiddenWebAvif.lastError}")
+            return null
+        }
+        return bitmapToJpeg(bitmap, quality).also { bitmap.recycle() }
     }
 
     /**

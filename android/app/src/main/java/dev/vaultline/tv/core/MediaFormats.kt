@@ -1,6 +1,10 @@
 package dev.vaultline.tv.core
 
 import android.graphics.BitmapFactory
+import java.io.File
+import java.io.FileInputStream
+import java.io.InputStream
+import java.util.zip.GZIPInputStream
 
 /**
  * The one place that decides how a file is decoded.
@@ -24,7 +28,20 @@ object MediaFormats {
      */
     const val PLATFORM_JPEG_MIN_MEGAPIXELS = 8L
 
-    val JPEG_EXT = setOf("jpg", "jpeg", "jpe")
+    /**
+     * Same idea for PNG/WebP/GIF/BMP/ICO: the platform's sampled decoder is used
+     * from this size up (Rust would refuse past 24 MP). A starting value that
+     * mirrors the measured JPEG rule; tune it with `--es thumbs` on the TV.
+     */
+    const val PLATFORM_STILL_MIN_MEGAPIXELS = 8L
+
+    val JPEG_EXT = setOf("jpg", "jpeg", "jpe", "jfif", "jfi", "pjpeg", "pjp")
+
+    /** Stills Skia decodes natively (`ImageDecoder`); see [ImageDecode]. */
+    val SKIA_STILL_EXT = setOf("png", "apng", "gif", "webp", "bmp", "ico", "wbmp")
+
+    /** SVG is drawn by Chromium in the same WebView `<img>` path AVIF uses. */
+    val SVG_EXT = setOf("svg", "svgz")
 
     /** Still formats the platform decodes but Rust does not carry a decoder for. */
     val PLATFORM_IMAGE_EXT = setOf("heic", "heif")
@@ -35,7 +52,7 @@ object MediaFormats {
     /** Camera RAW containers, mirroring `RAW_EXT` in `vaultline-image`. */
     val RAW_EXT = setOf(
         "dng", "cr2", "cr3", "nef", "nrw", "arw", "srf", "sr2", "raf", "orf", "rw2", "pef", "srw",
-        "3fr", "erf", "kdc", "mrw", "x3f", "iiq",
+        "3fr", "erf", "kdc", "mrw", "x3f", "iiq", "rwl", "dcr", "k25", "mef", "mos", "gpr", "fff",
     )
 
     /**
@@ -45,7 +62,13 @@ object MediaFormats {
      * WebView. TIFF is absent because the decoder rejects the file.
      */
     val THUMB_IMAGE_EXT: Set<String> =
-        JPEG_EXT + setOf("png", "gif", "webp", "bmp", "tif", "tiff") + PLATFORM_IMAGE_EXT + RAW_EXT
+        JPEG_EXT + SKIA_STILL_EXT + setOf(
+            "tif", "tiff", "tga", "pnm", "ppm", "pgm", "pbm", "qoi", "dds", "ff",
+            // JPEG 2000 decodes at a reduced size, so a preview is cheap.
+            "jp2", "j2k", "jpf", "jpx", "j2c", "jpc",
+        ) + PLATFORM_IMAGE_EXT + RAW_EXT
+    // JPEG XL (f32 whole decode), HDR and EXR (float images) are viewer-only:
+    // a multi-second preview per cell is worse than the class glyph.
 
     /**
      * Video containers allowed a preview. H.264 262 ms and HEVC 341 ms through
@@ -62,7 +85,7 @@ object MediaFormats {
     fun extensionOf(path: String): String = path.substringAfterLast('.', "").lowercase()
 
     /** How a preview gets its pixels. `null` means this file gets no preview. */
-    enum class ThumbRoute { Rust, Jpeg, PlatformImage, Video, Avif }
+    enum class ThumbRoute { Rust, Jpeg, PlatformImage, Video, Avif, Svg }
 
     /**
      * Preview route for one file, or null when it should show only its glyph.
@@ -74,6 +97,7 @@ object MediaFormats {
             cls == "video" -> if (extension in THUMB_VIDEO_EXT) ThumbRoute.Video else null
             cls != "image" -> null
             extension in AVIF_EXT -> ThumbRoute.Avif
+            extension in SVG_EXT -> ThumbRoute.Svg
             extension in JPEG_EXT -> ThumbRoute.Jpeg
             extension in PLATFORM_IMAGE_EXT -> ThumbRoute.PlatformImage
             extension in THUMB_IMAGE_EXT -> ThumbRoute.Rust
@@ -82,18 +106,35 @@ object MediaFormats {
     }
 
     /** How a full-size image is decoded. */
-    enum class DecodeRoute { Avif, PlatformImage, Raw, Jpeg, Packed }
+    enum class DecodeRoute { Avif, Svg, PlatformImage, Raw, Jpeg, Packed }
 
     fun decodeRoute(path: String): DecodeRoute {
         val extension = extensionOf(path)
         return when {
             extension in AVIF_EXT -> DecodeRoute.Avif
+            extension in SVG_EXT -> DecodeRoute.Svg
             extension in PLATFORM_IMAGE_EXT -> DecodeRoute.PlatformImage
             extension in RAW_EXT -> DecodeRoute.Raw
             extension in JPEG_EXT -> DecodeRoute.Jpeg
             else -> DecodeRoute.Packed
         }
     }
+
+    /** AVIF and SVG are shown by the WebView page, not decoded into a bitmap. */
+    fun isWebRoute(route: DecodeRoute): Boolean = route == DecodeRoute.Avif || route == DecodeRoute.Svg
+
+    fun isSkiaStill(extension: String): Boolean = extension in SKIA_STILL_EXT
+
+    /** MIME for the file the WebView pages serve; SVG is not content-sniffed. */
+    fun mimeOf(path: String): String = when (extensionOf(path)) {
+        "svg", "svgz" -> "image/svg+xml"
+        else -> "image/avif"
+    }
+
+    /** Bytes for the WebView; `.svgz` is gunzipped here instead of via headers. */
+    fun openForWeb(path: String): InputStream =
+        if (extensionOf(path) == "svgz") GZIPInputStream(FileInputStream(File(path)))
+        else FileInputStream(File(path))
 
     /** Header-only pixel size. Never decodes the image. */
     data class Bounds(val width: Int, val height: Int) {
@@ -113,4 +154,8 @@ object MediaFormats {
      */
     fun usePlatformJpeg(bounds: Bounds, platformJpeg: Boolean): Boolean =
         platformJpeg && bounds.megapixels >= PLATFORM_JPEG_MIN_MEGAPIXELS
+
+    /** Big PNG/WebP/GIF/BMP/ICO go to the platform's sampled decoder. */
+    fun usePlatformStill(bounds: Bounds): Boolean =
+        bounds.megapixels >= PLATFORM_STILL_MIN_MEGAPIXELS
 }

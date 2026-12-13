@@ -20,6 +20,9 @@ object NativeBridge {
     external fun statMany(paths: Array<String>): String
     external fun search(root: String, query: String, limit: Int): String
     external fun volumeFsType(path: String): String
+
+    /** True when the underlying mount is read-only (this TV's NTFS sticks). */
+    external fun volumeReadOnly(path: String): Boolean
     external fun formatBytes(bytes: Long): String
     external fun classOf(name: String): String
 
@@ -52,4 +55,38 @@ object NativeBridge {
 
     /** JSON text preview, or a JSON error object (binary / not_text / io). */
     external fun readText(path: String, maxBytes: Int): String?
+
+    /**
+     * What the first bytes of the file say it is: "jpeg", "png", "gif", "webp",
+     * "bmp", "ico", "tiff", "pnm", "dds", "hdr", "exr", "qoi", "farbfeld",
+     * "avif", "heif", "jxl", "jp2", "svg", "unknown", or "error" (unreadable).
+     */
+    external fun sniffImage(path: String): String
+
+    // --- file operations (contract 2). The shell drives the loops; each call is
+    // --- bounded, so progress and cancel need no callbacks from Rust.
+
+    /**
+     * Plans a copy/move: JSON `{items:[{src,dst,dir,size,top}], total_bytes,
+     * files, dirs, skipped}` or an error object. Destinations never collide
+     * (`name (1).ext`). [shallow] leaves folders unwalked (same-drive move).
+     */
+    external fun opsPlanCopy(sources: Array<String>, destDir: String, shallow: Boolean): String
+
+    /** Copies up to [maxBytes] of one file from [offset]: `{copied, done}`. */
+    external fun opsCopyChunk(
+        src: String,
+        dst: String,
+        offset: Long,
+        maxBytes: Int,
+        sync: Boolean,
+    ): String
+
+    external fun opsMkdir(path: String): String
+
+    /** Rename within one drive; error code `cross_device` means copy instead. */
+    external fun opsRename(src: String, dst: String): String
+
+    /** Removes up to [budget] entries at or below [path]: `{removed, done}`. */
+    external fun opsDeleteBatch(path: String, budget: Int): String
 }

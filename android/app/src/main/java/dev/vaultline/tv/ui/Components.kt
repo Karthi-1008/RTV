@@ -93,7 +93,7 @@ fun VolumeRow(volume: VolumeInfo, focused: Boolean, freeText: String, totalText:
             Spacer(Modifier.height(6.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 BasicText(
-                    "$freeText free",
+                    if (volume.usable) "$freeText free" else freeText,
                     Modifier.weight(1f),
                     style = VaultType.Micro.copy(color = Vault.TextMuted, letterSpacing = 0.4.sp),
                     maxLines = 1,
@@ -109,7 +109,7 @@ fun VolumeRow(volume: VolumeInfo, focused: Boolean, freeText: String, totalText:
                 )
             }
             BasicText(
-                "of $totalText",
+                if (volume.usable) "of $totalText" else "",
                 style = VaultType.Micro.copy(color = Vault.TextMuted.copy(alpha = 0.75f), letterSpacing = 0.4.sp),
                 maxLines = 1,
             )

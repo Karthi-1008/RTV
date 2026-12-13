@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.vaultline.core.NativeBridge
+import dev.vaultline.tv.core.ImageDecode
 import dev.vaultline.tv.core.MediaFormats
 import dev.vaultline.tv.core.WebPhoto
 import dev.vaultline.tv.core.ThumbnailStore
@@ -92,7 +93,7 @@ fun ImageViewer(
     val row = images.getOrNull(index)
 
     // AVIF is not decoded into a bitmap: the page's <img> is the decoder.
-    val onPage = row != null && MediaFormats.decodeRoute(row.path) == MediaFormats.DecodeRoute.Avif
+    val onPage = row != null && MediaFormats.isWebRoute(MediaFormats.decodeRoute(row.path))
 
     LaunchedEffect(index, maxDim, platformJpeg) {
         val target = images.getOrNull(index) ?: return@LaunchedEffect
@@ -107,7 +108,7 @@ fun ImageViewer(
         // whose <img> is Chromium's own AVIF decoder. That is the whole gallery
         // this viewer came from, and it is both faster and free of the AV1
         // decoder's 1920x1088 ceiling.
-        if (MediaFormats.decodeRoute(target.path) == MediaFormats.DecodeRoute.Avif) {
+        if (MediaFormats.isWebRoute(MediaFormats.decodeRoute(target.path))) {
             bitmap = null
             loading = true
             decodeMs = 0
@@ -438,12 +439,27 @@ private fun FactRow(label: String, value: String) {
  * (measured, see docs/MEDIA_MATRIX.md).
  */
 private fun decodeAny(path: String, maxDim: Int, platformJpeg: Boolean): Bitmap {
+    val route = MediaFormats.decodeRoute(path)
+    return try {
+        decodeByRoute(path, maxDim, platformJpeg)
+    } catch (first: Throwable) {
+        // Name and content can disagree (a PNG called .jpg, a file with no
+        // extension). Packed already runs the sniffing chain; every other route
+        // gets one more try through it before the error is shown.
+        if (route == MediaFormats.DecodeRoute.Packed) throw first
+        runCatching { ImageDecode.decodeBest(path, maxDim) }.getOrNull() ?: throw first
+    }
+}
+
+private fun decodeByRoute(path: String, maxDim: Int, platformJpeg: Boolean): Bitmap {
     val extension = MediaFormats.extensionOf(path)
     return when (MediaFormats.decodeRoute(path)) {
         // AVIF never reaches this table any more: [ImageViewer] shows it on
         // WebPhoto's page, where Chromium decodes it for the screen.
         MediaFormats.DecodeRoute.Avif ->
             throw IllegalStateException("This AVIF has to be shown on the WebView page.")
+        MediaFormats.DecodeRoute.Svg ->
+            throw IllegalStateException("This SVG has to be shown on the WebView page.")
         MediaFormats.DecodeRoute.PlatformImage -> decodeOnPlatform(path, maxDim)
             ?: throw IllegalStateException(
                 "This TV's ${extension.uppercase()} decoder rejected this file."
@@ -574,23 +590,5 @@ private fun orient(source: Bitmap, orientation: Int, maxDim: Int): Bitmap {
     return result
 }
 
-private fun decodePacked(path: String, maxDim: Int): Bitmap {
-    val bytes = NativeBridge.decodeImage(path, maxDim)
-        ?: throw IllegalStateException("The native decoder did not answer.")
-    if (bytes.size < 8) throw IllegalStateException("The native decoder returned no data.")
-
-    val header = ByteBuffer.wrap(bytes, 0, 8).order(ByteOrder.LITTLE_ENDIAN)
-    val width = header.int
-    val height = header.int
-    if (width <= 0 || height <= 0) {
-        throw IllegalStateException(String(bytes, 8, bytes.size - 8))
-    }
-
-    val expected = width * height * 4
-    if (bytes.size < 8 + expected) throw IllegalStateException("The image data was truncated.")
-
-    val pixels = ByteBuffer.wrap(bytes, 8, expected).slice()
-    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-    bitmap.copyPixelsFromBuffer(pixels)
-    return bitmap
-}
+/** Rust-or-platform chain for everything that is not JPEG, RAW, AVIF or SVG. */
+private fun decodePacked(path: String, maxDim: Int): Bitmap = ImageDecode.decodeBest(path, maxDim)

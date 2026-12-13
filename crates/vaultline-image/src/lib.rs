@@ -27,13 +27,18 @@ use image::imageops::{self, FilterType};
 use image::{ImageReader, RgbImage};
 use jpeg_decoder::PixelFormat;
 
+mod extra;
+pub mod sniff;
+
+use sniff::ImageKind;
+
 /// Non-JPEG formats are decoded whole, so they keep a ceiling.
 pub const MAX_MEGAPIXELS_WHOLE_DECODE: u64 = 24;
 
 /// Camera RAW containers that store a ready-to-display JPEG preview.
 pub const RAW_EXT: &[&str] = &[
     "dng", "cr2", "cr3", "nef", "nrw", "arw", "srf", "sr2", "raf", "orf", "rw2", "pef", "srw", "3fr",
-    "erf", "kdc", "mrw", "x3f", "iiq",
+    "erf", "kdc", "mrw", "x3f", "iiq", "rwl", "dcr", "k25", "mef", "mos", "gpr", "fff",
 ];
 
 #[derive(Debug)]
@@ -78,7 +83,7 @@ impl fmt::Display for ImageError {
 impl std::error::Error for ImageError {}
 
 /// Formats that no decoder in this build handles.
-const UNSUPPORTED_EXT: &[&str] = &["heic", "heif", "avif", "jxl", "jp2", "j2k", "svg"];
+const UNSUPPORTED_EXT: &[&str] = &["heic", "heif", "avif", "svg", "svgz"];
 
 /// Thumbnails are produced, cached and re-decoded on a 1 GB device, so the
 /// encoder output is capped: a 256 px preview is 8–20 KB, never megabytes.
@@ -219,18 +224,20 @@ pub fn decode_scaled(path: &Path, max_dim: u32) -> Result<DecodedImage, ImageErr
         }
     }
 
-    if looks_like_jpeg(path)? {
-        decode_jpeg(path, max_dim)
-    } else {
-        decode_whole(path, max_dim)
+    // The bytes decide, not the name: a PNG called .jpg or a file with no
+    // extension still opens. One 512-byte read, no extra seek for JPEG.
+    match sniff::sniff_file(path).map_err(|e| ImageError::Open(e.to_string()))? {
+        ImageKind::Jpeg => decode_jpeg(path, max_dim),
+        ImageKind::Jxl => extra::decode_jxl(path, max_dim),
+        ImageKind::Jp2 => extra::decode_jp2(path, max_dim),
+        kind @ (ImageKind::Avif | ImageKind::Heif | ImageKind::Svg) => {
+            Err(ImageError::Unsupported(format!(
+                "This file holds {} data, which the platform decodes instead of this build",
+                kind.label()
+            )))
+        }
+        _ => decode_whole(path, max_dim),
     }
-}
-
-fn looks_like_jpeg(path: &Path) -> Result<bool, ImageError> {
-    let mut header = [0u8; 3];
-    let mut file = File::open(path).map_err(|e| ImageError::Open(e.to_string()))?;
-    let read = file.read(&mut header).map_err(|e| ImageError::Open(e.to_string()))?;
-    Ok(read == 3 && header == [0xFF, 0xD8, 0xFF])
 }
 
 fn target_size(width: u32, height: u32, max_dim: u32) -> (u32, u32) {
