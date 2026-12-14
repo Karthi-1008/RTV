@@ -38,6 +38,9 @@ Updated 2026-12-13. Target device: TCL C06, MStar MT5867, Android 11, 720p, 1 GB
 | Text preview: UTF-8, UTF-16, 126-page log, binary refusal | `v15_text_md.png`, `v15_utf16.png`, `v15_biglog_p2.png`, `v15_binary.png` |
 | **Documents open as text** (docs pack) | real samples from `Samples used anywhere/` in `/sdcard/Android/data/dev.vaultline.tv/files/DocsTest`: DOCX 20 ms (9 lines), EPUB 16 ms (18 lines), RTF 21 ms (290 lines), ext csv table 4 ms; a file with no extension opened as text in 12 ms (`looksText`) |
 | **PDF viewer** (platform `PdfRenderer`) | `PDF_LoremIpsum_TwoPages_1.4.pdf` page 1/2 at 462×654 in 91 ms, whole-page and fit-width, `PdfViewer` bar shows PAGE 1 / 2 |
+| **40-page PDF**: page keys, fit-width scroll, last-page clamp | page 2/40 in 35 ms, fit width 1280×1809 in 110 ms, screen changes after ↓, 38 × → stops at PAGE 40 / 40 |
+| **Password-protected PDF** shows a message, no crash | `PDF_Locked_Password.pdf` → “This PDF is password-protected, so it cannot be shown.” |
+| **Legacy Office and OpenDocument formats** open as text or table | real samples in `DocsTest/`: DOC 36 lines 30 ms, XLS 1501 lines table 207 ms, PPT 182 lines 99 ms; XLSX table 10 ms, PPTX 12 ms, ODT 6 ms, ODS table 6 ms |
 | HEIC opens through the platform decoder when Rust has none | 1440×960 in 621 ms, `v16_heic.jpg` |
 | 10-bit HEVC and 40 Mbps H.264 play | `v16_hevc10.jpg`, `v16_40mbps.jpg` |
 | 41-file codec/profile/bitrate matrix measured on device | `docs/MEDIA_MATRIX.md`, raw `recon/matrix.txt` |
