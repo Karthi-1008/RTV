@@ -10,7 +10,11 @@ use std::path::{Path, PathBuf};
 
 use vaultline_vfs::{Entry, EntryKind, ListMode, Result, VirtualFs};
 
+pub mod docs;
 pub mod ops;
+mod textview;
+
+pub use textview::{is_viewable_name, looks_text_file, read_text};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaClass {
@@ -108,7 +112,11 @@ pub fn classify(entry: &Entry) -> MediaClass {
         return MediaClass::Folder;
     }
     let Some(ext) = ext_of(&entry.name) else {
-        return MediaClass::Other;
+        return if textview::is_viewable_name(&entry.name) {
+            MediaClass::Document
+        } else {
+            MediaClass::Other
+        };
     };
     let e = ext.as_str();
     if IMAGE_EXT.contains(&e) {
@@ -117,7 +125,7 @@ pub fn classify(entry: &Entry) -> MediaClass {
         MediaClass::Video
     } else if AUDIO_EXT.contains(&e) {
         MediaClass::Audio
-    } else if DOC_EXT.contains(&e) {
+    } else if DOC_EXT.contains(&e) || textview::is_viewable_name(&entry.name) {
         MediaClass::Document
     } else if ARCHIVE_EXT.contains(&e) {
         MediaClass::Archive
@@ -396,15 +404,10 @@ pub const TEXT_EXT: &[&str] = &[
     "gitignore", "diff", "patch", "tex", "lua", "rb", "php", "swift", "pl", "r", "m", "vim",
 ];
 
+/// True when the viewer can show this name: text by extension or well-known
+/// name, plus every document format with a converter (see `textview`).
 pub fn is_text_name(name: &str) -> bool {
-    match ext_of(name) {
-        Some(ext) => TEXT_EXT.contains(&ext.as_str()),
-        // A few very common extensionless text files.
-        None => matches!(
-            name.to_ascii_lowercase().as_str(),
-            "readme" | "license" | "notice" | "makefile" | "dockerfile" | "changelog" | "authors"
-        ),
-    }
+    textview::is_viewable_name(name)
 }
 
 /// Hard ceiling for one text preview. The shell paginates, so this is only an
@@ -424,7 +427,7 @@ pub struct TextPreview {
 ///
 /// Binary files are rejected with `InvalidData` rather than rendered as noise:
 /// on a TV, mojibake looks like a bug in the app, not in the file.
-pub fn read_text(path: &Path, max_bytes: usize) -> std::io::Result<TextPreview> {
+pub(crate) fn read_plain_text(path: &Path, max_bytes: usize) -> std::io::Result<TextPreview> {
     use std::io::Read;
 
     let mut file = std::fs::File::open(path)?;
@@ -482,6 +485,9 @@ fn decode_text(bytes: &[u8]) -> std::io::Result<(String, &'static str)> {
         return Ok((String::from_utf16_lossy(&units), "UTF-16 BE"));
     }
 
+    if let Some(decoded) = textview::sniff_utf16(bytes) {
+        return Ok(decoded);
+    }
     if looks_binary(bytes) {
         return Err(std::io::Error::new(
             ErrorKind::InvalidData,
@@ -489,7 +495,7 @@ fn decode_text(bytes: &[u8]) -> std::io::Result<(String, &'static str)> {
         ));
     }
 
-    Ok((String::from_utf8_lossy(bytes).into_owned(), "UTF-8"))
+    Ok(textview::decode_legacy(bytes))
 }
 
 fn utf16_units(body: &[u8], little_endian: bool) -> Vec<u16> {
@@ -507,7 +513,7 @@ fn utf16_units(body: &[u8], little_endian: bool) -> Vec<u16> {
     units
 }
 
-fn looks_binary(bytes: &[u8]) -> bool {
+pub(crate) fn looks_binary(bytes: &[u8]) -> bool {
     let probe = &bytes[..bytes.len().min(8192)];
     if probe.is_empty() {
         return false;

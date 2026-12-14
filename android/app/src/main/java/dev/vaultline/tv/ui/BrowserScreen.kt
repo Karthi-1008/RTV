@@ -108,6 +108,7 @@ fun BrowserScreen(
     var photoStart by remember { mutableIntStateOf(0) }
     var playingFile by remember { mutableStateOf<FileRow?>(null) }
     var textFile by remember { mutableStateOf<FileRow?>(null) }
+    var pdfFile by remember { mutableStateOf<FileRow?>(null) }
     var pendingPlay by remember { mutableStateOf(initialPlay) }
     var confirmExit by remember { mutableStateOf(false) }
     var exitChoice by remember { mutableIntStateOf(0) }
@@ -271,10 +272,18 @@ fun BrowserScreen(
                 photoSet = gallery
             }
             "video", "audio" -> playingFile = row
-            "document" -> if (runCatching { NativeBridge.isTextName(row.name) }.getOrDefault(false)) {
-                textFile = row
-            } else {
-                detailsFor = row
+            "document" -> when {
+                row.name.endsWith(".pdf", ignoreCase = true) -> pdfFile = row
+                runCatching { NativeBridge.isTextName(row.name) }.getOrDefault(false) -> textFile = row
+                else -> detailsFor = row
+            }
+            // A name that says nothing: open as text if the first bytes look like text.
+            "other" -> scope.launch {
+                // Size is 0 until `statMany` fills the row, so 0 means "unknown": sniff
+                // it. `looksText` reads 8 KB, so an unknown big file costs one small read.
+                val text = (row.size == 0L || row.size <= 8L * 1024 * 1024) &&
+                    withContext(Dispatchers.IO) { runCatching { NativeBridge.looksText(row.path) }.getOrDefault(false) }
+                if (text) textFile = row else detailsFor = row
             }
             else -> detailsFor = row
         }
@@ -541,7 +550,7 @@ fun BrowserScreen(
             update.ready.firstOrNull()?.let { fresh ->
                 val index = update.volumes.indexOfFirst { it.id == fresh.id }
                 val idle = !showSettings && detailsFor == null && photoSet == null &&
-                    playingFile == null && textFile == null && !confirmExit &&
+                    playingFile == null && textFile == null && pdfFile == null && !confirmExit &&
                     confirmDelete == null && opState == null && zone != Zone.Bar &&
                     path == update.volumes.getOrNull(volumeIndex)?.path
                 banner = "${fresh.label} connected · ${fresh.typeLabel.lowercase()}"
@@ -567,6 +576,7 @@ fun BrowserScreen(
                 showSettings = false
                 syncFromSettings()
             }
+            pdfFile != null -> pdfFile = null
             textFile != null -> textFile = null
             detailsFor != null -> detailsFor = null
             confirmExit -> confirmExit = false
@@ -930,6 +940,10 @@ fun BrowserScreen(
                 token = sessionToken,
                 resumeVideos = settings.current.value.resumeVideo,
             )
+        }
+
+        pdfFile?.let { file ->
+            PdfViewer(file = file, onClose = { pdfFile = null })
         }
 
         textFile?.let { file ->

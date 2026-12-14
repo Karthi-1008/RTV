@@ -50,6 +50,12 @@ private const val MAX_DISPLAY_LINES = 20_000
 
 private const val TEXT_MAX_BYTES = 512 * 1024
 
+/** Characters moved per LEFT/RIGHT press when panning a table. */
+private const val H_STEP = 24
+
+/** Longest display line kept for a table (the rest is never reachable by panning). */
+private const val MAX_TABLE_LINE = 600
+
 /**
  * Paged text preview. Paging instead of one huge scrollable Text on purpose:
  * laying out 512 KB of text on an ARMv7 TV would cost hundreds of milliseconds
@@ -62,6 +68,9 @@ fun TextViewer(file: FileRow, onClose: () -> Unit) {
     var info by remember { mutableStateOf<TextInfo?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var showInfo by remember { mutableStateOf(false) }
+    // Table views (spreadsheets, CSV) are wider than the screen: LEFT/RIGHT pan them.
+    var hOffset by remember { mutableIntStateOf(0) }
+    val isTable = info?.encoding?.contains("table") == true
     val focusRequester = remember { FocusRequester() }
 
     LaunchedEffect(file.path) {
@@ -69,7 +78,7 @@ fun TextViewer(file: FileRow, onClose: () -> Unit) {
         val result = withContext(Dispatchers.IO) { runCatching { readText(file.path) } }
         result
             .onSuccess { preview ->
-                lines = wrapLines(preview.text)
+                lines = wrapLines(preview.text, wrap = !preview.encoding.contains("table"))
                 info = preview
                 android.util.Log.i(
                     "Vaultline",
@@ -109,6 +118,18 @@ fun TextViewer(file: FileRow, onClose: () -> Unit) {
                     Key.DirectionUp, Key.ChannelUp -> {
                         move(-1)
                         true
+                    }
+                    Key.DirectionRight -> if (isTable) {
+                        hOffset += H_STEP
+                        true
+                    } else {
+                        false
+                    }
+                    Key.DirectionLeft -> if (isTable) {
+                        hOffset = (hOffset - H_STEP).coerceAtLeast(0)
+                        true
+                    } else {
+                        false
                     }
                     Key.Menu -> {
                         showInfo = !showInfo
@@ -153,7 +174,7 @@ fun TextViewer(file: FileRow, onClose: () -> Unit) {
                         Column(Modifier.fillMaxSize()) {
                             for (index in from until to) {
                                 BasicText(
-                                    all[index].ifEmpty { " " },
+                                    all[index].drop(hOffset).ifEmpty { " " },
                                     Modifier.padding(vertical = 1.dp),
                                     style = VaultType.Mono.copy(color = Vault.TextSecondary),
                                     maxLines = 1,
@@ -170,6 +191,7 @@ fun TextViewer(file: FileRow, onClose: () -> Unit) {
                 horizontalArrangement = Arrangement.spacedBy(22.dp),
             ) {
                 MicroLabel("↑ ↓ PAGE")
+                if (isTable) MicroLabel("← → PAN")
                 MicroLabel("MENU INFO")
                 MicroLabel("BACK CLOSE")
             }
@@ -229,7 +251,7 @@ private fun readText(path: String): TextInfo {
  * Splits logical lines into display lines: CRLF stripped, tabs expanded, and
  * long lines wrapped so one huge JSON line still pages sanely.
  */
-private fun wrapLines(text: String): List<String> {
+private fun wrapLines(text: String, wrap: Boolean = true): List<String> {
     if (text.isEmpty()) return listOf("")
     val out = ArrayList<String>(text.count { it == '\n' } + 1)
     var start = 0
@@ -237,7 +259,9 @@ private fun wrapLines(text: String): List<String> {
         val newline = text.indexOf('\n', start)
         val end = if (newline == -1) text.length else newline
         val raw = text.substring(start, end).trimEnd('\r').replace("\t", "    ")
-        if (raw.length <= MAX_LINE_CHARS) {
+        if (!wrap) {
+            out.add(raw.take(MAX_TABLE_LINE))
+        } else if (raw.length <= MAX_LINE_CHARS) {
             out.add(raw)
         } else {
             var offset = 0

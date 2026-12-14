@@ -467,6 +467,14 @@ still opens. The normal path pays nothing for it.
 When a new format is added, change `MediaFormats` **and** the Rust extension tables,
 then the README table. Never branch on extensions inside a UI file.
 
+Documents do not go through `MediaFormats` routing for their content: DOCX, XLSX,
+PPTX, ODT/ODS/ODP, EPUB, RTF, HTML and legacy DOC/XLS/PPT are converted to text in
+`crates/vaultline-fs/src/textview.rs` + `docs/` and arrive as a normal `readText`
+payload (tables carry `table` in the encoding label so the viewer can pan). PDF is
+the one exception: `.pdf` opens `ui/PdfViewer.kt` on the platform `PdfRenderer`,
+wired from `BrowserScreen.open`. A file whose name says nothing is sniffed with
+`NativeBridge.looksText` (one 8 KB read) before it falls back to DETAILS.
+
 ---
 
 ## 11. Invariants and conventions

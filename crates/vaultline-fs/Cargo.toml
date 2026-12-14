@@ -6,3 +6,8 @@ license.workspace = true
 
 [dependencies]
 vaultline-vfs = { path = "../vaultline-vfs" }
+
+# Document previews (docs/): OOXML/ODF/EPUB are ZIP packages, legacy Office files are
+# read with an in-tree OLE2 reader, and non-UTF-8 text needs real charset tables.
+zip = { version = "2.2", default-features = false, features = ["deflate"] }
+encoding_rs = "0.8"

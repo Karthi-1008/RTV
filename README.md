@@ -74,6 +74,10 @@ It is built and verified against a **TCL C06** (MStar MT5867, Android 11, 720p,
   preview inside the container. EXIF orientation. D-pad zoom, pan, next and previous.
 - **Text preview** for `.txt`, `.md`, `.json`, `.log`, `.csv`, `.srt`, source code
   and similar: UTF-8 / UTF-16 detection, paging, binary files refused with a reason.
+- **Documents as text**: DOCX, XLSX, PPTX, ODT, ODS, ODP, EPUB, RTF, HTML and the
+  old binary DOC/XLS/PPT open in the text viewer; headings, lists and tables are
+  kept, spreadsheets become one table per sheet. **PDF** opens in its own viewer,
+  one page at a time through the platform's renderer.
 - **Video and audio** through Media3 on the TV's hardware decoder: resume position,
   10-second seek, sidecar `.srt` / `.ass` / `.vtt` subtitles, and a specific message
   when the TV lacks a decoder. Full table in [`docs/MEDIA_MATRIX.md`](docs/MEDIA_MATRIX.md).
@@ -145,6 +149,9 @@ works, but nothing depends on it.
   shows. Full demosaic would need far more RAM than this TV has.
 - **AVI and WMV** play (AVI) or are refused with a reason (WMV), but get no thumbnail:
   they report `video/x-unknown` to the platform extractor.
+- **Documents are reading views, not layout:** no fonts, images, comments or page
+  breaks. Spreadsheets show the first 3000 rows and 60 columns per sheet. PDF has
+  no text selection and no grid thumbnail.
 - **Not supported:** JPEG XL, JPEG 2000, SVG. HDR tone mapping. Track picker and
   subtitle delay. The full list is in [`STATUS.md`](STATUS.md#explicit-gaps-do-not-assume-these-work).
 

@@ -53,6 +53,9 @@ object NativeBridge {
     /** True when this filename opens in the text viewer; list lives in Rust. */
     external fun isTextName(name: String): Boolean
 
+    /** True when the first bytes of the file look like text (one 8 KB read). */
+    external fun looksText(path: String): Boolean
+
     /** JSON text preview, or a JSON error object (binary / not_text / io). */
     external fun readText(path: String, maxBytes: Int): String?
 

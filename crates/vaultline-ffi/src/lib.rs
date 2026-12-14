@@ -28,13 +28,16 @@ use vaultline_vfs::{mount_fs_type, Entry, ListMode, OsFs, VirtualFs};
 
 mod fileops;
 mod sniff_ffi;
+mod textsniff_ffi;
 
 /// 1 = base. 2 = file operations (`ops*`), `sniffImage`, and the extra error
 /// codes `read_only`, `no_space`, `exists`, `cross_device`, `into_self`,
 /// `too_many`, `too_deep`. 3 = `volumeReadOnly` (the FUSE shim hides the ro flag,
-/// so the mount table has to answer). Every earlier symbol and payload is
-/// unchanged.
-const CONTRACT_VERSION: u32 = 3;
+/// so the mount table has to answer). 4 = `looksText`, and `readText` accepts a
+/// file whose name says nothing when its bytes look like text (text formats and
+/// document converters now live in `vaultline-fs::textview`). Every earlier
+/// symbol and payload is unchanged.
+const CONTRACT_VERSION: u32 = 4;
 
 #[derive(Serialize)]
 struct EntryJson {
@@ -703,7 +706,7 @@ pub extern "system" fn Java_dev_vaultline_core_NativeBridge_readText<'l>(
             .and_then(|n| n.to_str())
             .unwrap_or_default()
             .to_string();
-        if !core_fs::is_text_name(&name) {
+        if !core_fs::is_text_name(&name) && !core_fs::looks_text_file(target) {
             return error_json("not_text", "This file type has no text preview.");
         }
         match core_fs::read_text(target, cap) {
