@@ -1,0 +1,12 @@
+[package]
+name = "vaultline-info"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# A MediaInfo-style report for one file: container, every track, colour depth and HDR,
+# tags, camera data, document properties. Pure parsing of headers, no decoding.
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+# Same spec as vaultline-fs so the ZIP code is built once.
+zip = { version = "2.2", default-features = false, features = ["deflate"] }

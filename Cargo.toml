@@ -6,6 +6,7 @@ members = [
     "crates/vaultline-image",
     "crates/vaultline-ffi",
     "crates/vaultline-bench",
+    "crates/vaultline-info",
 ]
 
 [workspace.package]

@@ -225,7 +225,11 @@ fun ImageViewer(
     }
 
     BackHandler {
-        if (barFocused) barFocused = false else onClose()
+        when {
+            showInfo -> showInfo = false
+            barFocused -> barFocused = false
+            else -> onClose()
+        }
     }
 
     Box(
@@ -237,6 +241,11 @@ fun ImageViewer(
             .onKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
                 val repeat = event.nativeKeyEvent.repeatCount > 0
+
+                if (isInfoEvent(event)) {
+                    showInfo = true
+                    return@onKeyEvent true
+                }
 
                 if (barFocused) {
                     return@onKeyEvent when (event.key) {
@@ -364,23 +373,6 @@ fun ImageViewer(
             }
         }
 
-        val shown = bitmap?.let { image -> image.width to image.height } ?: surfaceSize
-        if (showInfo && shown != null) {
-            Column(
-                Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(start = 40.dp, bottom = 100.dp)
-                    .background(Vault.Surface)
-                    .padding(18.dp),
-            ) {
-                MicroLabel("IMAGE", color = Vault.Accent)
-                Spacer(Modifier.height(10.dp))
-                FactRow("DECODED", "${shown.first} × ${shown.second}")
-                FactRow("ZOOM", if (zoom <= 1.01f) "Fit" else "${zoom.toInt()}×")
-                FactRow("PATH", row?.path.orEmpty())
-            }
-        }
-
         Column(
             Modifier
                 .align(Alignment.BottomStart)
@@ -406,6 +398,10 @@ fun ImageViewer(
                     runBarAction(tapped)
                 },
             )
+        }
+
+        if (showInfo && row != null) {
+            FileInfoPanel(path = row.path, name = row.name) { showInfo = false }
         }
     }
 }

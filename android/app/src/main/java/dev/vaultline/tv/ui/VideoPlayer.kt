@@ -197,6 +197,10 @@ fun VideoPlayer(
     }
 
     BackHandler {
+        if (showInfo) {
+            showInfo = false
+            return@BackHandler
+        }
         if (barFocused) {
             barFocused = false
             return@BackHandler
@@ -215,6 +219,11 @@ fun VideoPlayer(
             .onKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
                 val repeat = event.nativeKeyEvent.repeatCount > 0
+
+                if (isInfoEvent(event)) {
+                    showInfo = true
+                    return@onKeyEvent true
+                }
 
                 if (barFocused) {
                     return@onKeyEvent when (event.key) {
@@ -353,38 +362,6 @@ fun VideoPlayer(
             }
         }
 
-        if (showInfo) {
-            Column(
-                Modifier
-                    .align(Alignment.TopStart)
-                    .padding(start = 48.dp, top = 36.dp)
-                    .background(Vault.Surface)
-                    .padding(16.dp),
-            ) {
-                MicroLabel("PLAYBACK", color = Vault.Accent)
-                Spacer(Modifier.height(8.dp))
-                val format = player.videoFormat
-                BasicText(
-                    buildString {
-                        append(file.classLabel.uppercase())
-                        append("  ·  ")
-                        append(file.path.substringAfterLast('.', "").uppercase())
-                        if (format != null) {
-                            append("\n${format.width} × ${format.height}")
-                            if (format.frameRate > 0) append("  ${format.frameRate.toInt()} fps")
-                            if (!format.codecs.isNullOrEmpty()) append("  ${format.codecs}")
-                        }
-                    },
-                    style = VaultType.Meta.copy(color = Vault.TextSecondary),
-                )
-                Spacer(Modifier.height(8.dp))
-                BasicText(
-                    "OK play/pause · ← → seek 10s · BACK close",
-                    style = VaultType.Micro.copy(color = Vault.TextMuted, letterSpacing = 1.sp),
-                )
-            }
-        }
-
         errorText?.let { message ->
             Column(
                 Modifier
@@ -418,6 +395,10 @@ fun VideoPlayer(
                     style = VaultType.Meta.copy(color = Vault.TextMuted),
                 )
             }
+        }
+
+        if (showInfo) {
+            FileInfoPanel(path = file.path, name = file.name) { showInfo = false }
         }
     }
 }

@@ -981,6 +981,7 @@ dependencies = [
  "serde_json",
  "vaultline-fs",
  "vaultline-image",
+ "vaultline-info",
  "vaultline-vfs",
 ]
 
@@ -1002,6 +1003,14 @@ dependencies = [
  "jpeg-decoder",
  "jpeg2k",
  "jxl-oxide",
+]
+
+[[package]]
+name = "vaultline-info"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "zip",
 ]
 
 [[package]]

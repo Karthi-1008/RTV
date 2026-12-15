@@ -60,11 +60,15 @@ Consequences you must design around:
 ## 3. Repository map
 
 ```
-Cargo.toml                     Rust workspace (5 crates, release: fat LTO, panic=unwind)
+Cargo.toml                     Rust workspace (6 crates, release: fat LTO, panic=unwind)
 crates/
   vaultline-vfs/               VirtualFs trait + OsFs + /proc/mounts fs type
-  vaultline-fs/                classify, natural sort, listing, search, text preview, sizes
-  vaultline-image/             bounded decode, RAW preview, AVIF container, JPEG thumb encode
+  vaultline-fs/                classify, natural sort, listing, search, text preview, sizes,
+                               docs/ (OOXML, ODF, EPUB, RTF, legacy Office → text), ops.rs
+  vaultline-image/             bounded decode, RAW preview, AVIF container, JPEG thumb encode,
+                               JXL/JP2 (extra.rs)
+  vaultline-info/              MediaInfo-style report: header parsing for images, video,
+                               audio, documents, archives (no decoding)
   vaultline-ffi/               the ONLY JNI surface; every entry in catch_unwind
   vaultline-bench/             on-device listing benchmark binary
 android/
@@ -80,8 +84,8 @@ android/
     tv/core/                   MediaFormats, ThumbnailStore, AvifStill, WebPhoto,
                                HiddenWebAvif, VideoFrame, Yuv420, ImageBench, ThumbBench
     tv/ui/                     BrowserScreen, ImageViewer, VideoPlayer, TextViewer,
-                               SettingsScreen, Onboarding, ActionBar, Components,
-                               Glyphs, Thumbs, VaultDesign
+                               PdfViewer, FileInfoPanel, SettingsScreen, Onboarding,
+                               ActionBar, Components, Glyphs, Thumbs, VaultDesign
   app/src/main/res/            values (colors, strings, styles), launcher icon
 docs/                          ADRs, AVIF, COMPATIBILITY, DEVICE_REPORT, MEDIA_MATRIX
 tools/                         build.sh, run.sh, convert-for-tv.sh
@@ -170,7 +174,7 @@ compile error. `proguard-rules.pro` keeps them; do not weaken it.
 | Kotlin | Rust symbol suffix | Returns |
 |---|---|---|
 | `version()` | `version` | crate version string |
-| `contractVersion()` | `contractVersion` | `"3"` |
+| `contractVersion()` | `contractVersion` | `"5"` |
 | `probe()` | `probe` | JSON: contract, version, arch, cpus, mem_total_kb, mem_available_kb, page_size |
 | `list(path, sortKey, sortDir, detailed)` | `list` | listing JSON (below) |
 | `stat(path)` | `stat` | one entry JSON |
@@ -187,7 +191,9 @@ compile error. `proguard-rules.pro` keeps them; do not weaken it.
 | `thumbnailImage(path, maxDim, quality)` | `thumbnailImage` | packed `[w][h][JPEG]` |
 | `encodeJpeg(w, h, pixels, quality)` | `encodeJpeg` | packed `[w][h][JPEG]` |
 | `isTextName(name)` | `isTextName` | boolean |
+| `looksText(path)` | `looksText` | boolean: the first 8 KB look like text |
 | `readText(path, maxBytes)` | `readText` | text JSON or error JSON |
+| `mediaInfo(path)` | `mediaInfo` | MediaInfo-style report JSON `{kind, needs_platform, sections[]}` |
 | `sniffImage(path)` | `sniffImage` | kind id from the first bytes, or `unknown`/`error` |
 | `opsPlanCopy(sources, destDir, shallow)` | `opsPlanCopy` | plan JSON `{items,total_bytes,files,dirs,skipped}` |
 | `opsCopyChunk(src, dst, offset, maxBytes, sync)` | `opsCopyChunk` | `{copied,done}` |
@@ -474,6 +480,13 @@ payload (tables carry `table` in the encoding label so the viewer can pan). PDF 
 the one exception: `.pdf` opens `ui/PdfViewer.kt` on the platform `PdfRenderer`,
 wired from `BrowserScreen.open`. A file whose name says nothing is sniffed with
 `NativeBridge.looksText` (one 8 KB read) before it falls back to DETAILS.
+
+The **INFO** key (`I` on a keyboard) opens `ui/FileInfoPanel.kt` on any file, in the
+browser and in every viewer. It shows the report from `NativeBridge.mediaInfo`
+(`crates/vaultline-info` → `core/MediaInfo.kt`, which adds a "Playback on this TV"
+section from `MediaCodecList` for audio/video). The panel is full-screen, D-pad
+scrolled (↑/↓, CH+/CH-, OK/BACK/INFO closes), loads off the main thread, and is also
+what the browser's DETAILS overlay now shows.
 
 ---
 

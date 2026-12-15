@@ -89,6 +89,7 @@ fun PdfViewer(file: FileRow, onClose: () -> Unit) {
     var scrollY by remember { mutableIntStateOf(0) }
     var area by remember { mutableStateOf(IntSize.Zero) }
     var shown by remember { mutableStateOf<Rendered?>(null) }
+    var showInfo by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
 
     LaunchedEffect(file.path) {
@@ -120,7 +121,7 @@ fun PdfViewer(file: FileRow, onClose: () -> Unit) {
         }
     }
     LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
-    BackHandler { onClose() }
+    BackHandler { if (showInfo) showInfo = false else onClose() }
 
     val current = doc
     LaunchedEffect(current, page, zoom, area) {
@@ -159,6 +160,10 @@ fun PdfViewer(file: FileRow, onClose: () -> Unit) {
             .focusable()
             .onKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
+                if (isInfoEvent(event)) {
+                    showInfo = true
+                    return@onKeyEvent true
+                }
                 val bitmapHeight = shown?.takeIf { it.page == page }?.height ?: 0
                 val maxScroll = (bitmapHeight - area.height).coerceAtLeast(0)
                 when (event.key) {
@@ -251,8 +256,12 @@ fun PdfViewer(file: FileRow, onClose: () -> Unit) {
                 MicroLabel("← → PAGE")
                 MicroLabel("OK ZOOM")
                 if (zoom == Zoom.Width) MicroLabel("↑ ↓ SCROLL")
+                MicroLabel("INFO DETAILS")
                 MicroLabel("BACK CLOSE")
             }
+        }
+        if (showInfo) {
+            FileInfoPanel(path = file.path, name = file.name) { showInfo = false }
         }
     }
 }

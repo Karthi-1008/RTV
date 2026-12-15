@@ -94,7 +94,7 @@ fun TextViewer(file: FileRow, onClose: () -> Unit) {
     }
 
     LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
-    BackHandler { onClose() }
+    BackHandler { if (showInfo) showInfo = false else onClose() }
 
     val pageCount = (((lines?.size ?: 0) + PAGE_LINES - 1) / PAGE_LINES).coerceAtLeast(1)
 
@@ -110,6 +110,10 @@ fun TextViewer(file: FileRow, onClose: () -> Unit) {
             .focusable()
             .onKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
+                if (isInfoEvent(event)) {
+                    showInfo = true
+                    return@onKeyEvent true
+                }
                 when (event.key) {
                     Key.DirectionDown, Key.ChannelDown -> {
                         move(1)
@@ -184,7 +188,6 @@ fun TextViewer(file: FileRow, onClose: () -> Unit) {
                         }
                     }
                 }
-                if (showInfo && info != null) TextInfoPanel(info!!, Modifier.align(Alignment.BottomEnd))
             }
             Row(
                 Modifier.fillMaxWidth().padding(vertical = 14.dp),
@@ -192,9 +195,12 @@ fun TextViewer(file: FileRow, onClose: () -> Unit) {
             ) {
                 MicroLabel("↑ ↓ PAGE")
                 if (isTable) MicroLabel("← → PAN")
-                MicroLabel("MENU INFO")
+                MicroLabel("INFO DETAILS")
                 MicroLabel("BACK CLOSE")
             }
+        }
+        if (showInfo) {
+            FileInfoPanel(path = file.path, name = file.name) { showInfo = false }
         }
     }
 }

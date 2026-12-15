@@ -104,6 +104,7 @@ fun BrowserScreen(
     var barIndex by remember { mutableIntStateOf(0) }
     var showSettings by remember { mutableStateOf(openSettingsOnStart) }
     var detailsFor by remember { mutableStateOf<FileRow?>(null) }
+    var infoFor by remember { mutableStateOf<FileRow?>(null) }
     var photoSet by remember { mutableStateOf<List<FileRow>?>(null) }
     var photoStart by remember { mutableIntStateOf(0) }
     var playingFile by remember { mutableStateOf<FileRow?>(null) }
@@ -549,7 +550,7 @@ fun BrowserScreen(
 
             update.ready.firstOrNull()?.let { fresh ->
                 val index = update.volumes.indexOfFirst { it.id == fresh.id }
-                val idle = !showSettings && detailsFor == null && photoSet == null &&
+                val idle = !showSettings && detailsFor == null && infoFor == null && photoSet == null &&
                     playingFile == null && textFile == null && pdfFile == null && !confirmExit &&
                     confirmDelete == null && opState == null && zone != Zone.Bar &&
                     path == update.volumes.getOrNull(volumeIndex)?.path
@@ -578,6 +579,7 @@ fun BrowserScreen(
             }
             pdfFile != null -> pdfFile = null
             textFile != null -> textFile = null
+            infoFor != null -> infoFor = null
             detailsFor != null -> detailsFor = null
             confirmExit -> confirmExit = false
             zone == Zone.Bar -> zone = Zone.Content
@@ -641,6 +643,13 @@ fun BrowserScreen(
                     }
                     else -> false
                 }
+            }
+
+            // INFO on the remote (I on a keyboard): the full report for the
+            // focused file. Folders have no report.
+            if (isInfoEvent(event) && zone == Zone.Content) {
+                if (!repeat) rows.getOrNull(selected)?.takeIf { !it.isDir }?.let { infoFor = it }
+                return true
             }
 
             // USB keyboard shortcuts. The remote reaches all of this through the
@@ -901,7 +910,7 @@ fun BrowserScreen(
         }
 
         detailsFor?.let { row ->
-            DetailsOverlay(row = row, dateFormat = dateFormat) { detailsFor = null }
+            FileInfoPanel(path = row.path, name = row.name) { detailsFor = null }
         }
 
         if (confirmExit) {
@@ -948,6 +957,10 @@ fun BrowserScreen(
 
         textFile?.let { file ->
             TextViewer(file = file, onClose = { textFile = null })
+        }
+
+        infoFor?.let { row ->
+            FileInfoPanel(path = row.path, name = row.name) { infoFor = null }
         }
     }
 }

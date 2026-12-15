@@ -57,6 +57,11 @@ Updated 2026-12-13. Target device: TCL C06, MStar MT5867, Android 11, 720p, 1 GB
 | **JPEG XL and JPEG 2000 open** | `benchimg` JXL 22–39 ms, JP2 20 ms, `rustBytes=3976`; viewer `decoded=31x32 ms=15/21`. `extra.rs` needed the `jpeg2k` `ImagePixelData` enum, not the struct the pack assumed |
 | **A PNG named `.jpg` opens** | `mislabelled.jpg` (PNG bytes) opened in 69 ms: the sniff retry only runs after the extension route fails, so the normal path costs nothing |
 | **SVG preview through the WebView** | `avif web path=…/sample.svg src=480x320 out=320x213 ms=1202` |
+| **INFO key opens the file report** (info pack, contract 5) | `KEYCODE_INFO` (358) on the focused file in the browser: panel shows `FILE INFORMATION`, kind (`PDF`, `JPEG`, `ISOBMFF`, `ZIP`), GENERAL and the format sections; INFO or BACK closes it. Folders are skipped |
+| **File report in every viewer** | PDF, text (CSV), image (JPEG) and video (MP4) viewers all open the panel on INFO; CH+/CH- scrolls it (screen changes); first BACK closes the panel, second BACK closes the viewer |
+| **Media report with decoder check on the TV** | `sample.mp4`: GENERAL `MPEG-4 / mp42`, METADATA `HandBrake 0.9.4`, PLAYBACK ON THIS TV `Video #1 (video/avc) → OMX.MS.AVC.Decoder (hardware)`, `Audio #1 (audio/mp4a-latm) → c2.android.aac.decoder (software)` |
+| **The remote's INFO key does not arrive as Compose `Key.Info`** | `input keyevent 358` did nothing until the handler also checked the raw `keyCode == 358`; the keyboard `I` key (37) worked before |
+| **Panel focus inside a viewer** | an immediate `requestFocus()` was lost inside the viewer's focusable box (keys kept going to the viewer); waiting 80 ms before the request fixed it (log `info panel focus=Success`) |
 
 ## Measured on the TV (bench binary + app timings)
 

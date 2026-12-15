@@ -59,6 +59,9 @@ object NativeBridge {
     /** JSON text preview, or a JSON error object (binary / not_text / io). */
     external fun readText(path: String, maxBytes: Int): String?
 
+    /** MediaInfo-style report as JSON (see crates/vaultline-info). */
+    external fun mediaInfo(path: String): String
+
     /**
      * What the first bytes of the file say it is: "jpeg", "png", "gif", "webp",
      * "bmp", "ico", "tiff", "pnm", "dds", "hdr", "exr", "qoi", "farbfeld",

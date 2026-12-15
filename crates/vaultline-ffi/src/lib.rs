@@ -29,6 +29,7 @@ use vaultline_vfs::{mount_fs_type, Entry, ListMode, OsFs, VirtualFs};
 mod fileops;
 mod sniff_ffi;
 mod textsniff_ffi;
+mod info_ffi;
 
 /// 1 = base. 2 = file operations (`ops*`), `sniffImage`, and the extra error
 /// codes `read_only`, `no_space`, `exists`, `cross_device`, `into_self`,
@@ -37,7 +38,7 @@ mod textsniff_ffi;
 /// file whose name says nothing when its bytes look like text (text formats and
 /// document converters now live in `vaultline-fs::textview`). Every earlier
 /// symbol and payload is unchanged.
-const CONTRACT_VERSION: u32 = 4;
+const CONTRACT_VERSION: u32 = 5;
 
 #[derive(Serialize)]
 struct EntryJson {
