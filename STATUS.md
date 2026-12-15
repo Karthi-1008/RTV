@@ -62,6 +62,7 @@ Updated 2026-12-13. Target device: TCL C06, MStar MT5867, Android 11, 720p, 1 GB
 | **Media report with decoder check on the TV** | `sample.mp4`: GENERAL `MPEG-4 / mp42`, METADATA `HandBrake 0.9.4`, PLAYBACK ON THIS TV `Video #1 (video/avc) → OMX.MS.AVC.Decoder (hardware)`, `Audio #1 (audio/mp4a-latm) → c2.android.aac.decoder (software)` |
 | **The remote's INFO key does not arrive as Compose `Key.Info`** | `input keyevent 358` did nothing until the handler also checked the raw `keyCode == 358`; the keyboard `I` key (37) worked before |
 | **Panel focus inside a viewer** | an immediate `requestFocus()` was lost inside the viewer's focusable box (keys kept going to the viewer); waiting 80 ms before the request fixed it (log `info panel focus=Success`) |
+| **Clickable INFO button in text and PDF viewers** | `TextViewer` and `PdfViewer` now end in an action bar (`ACTIONS · INFO · CLOSE · ▲ BACK TO FILES`); MENU (82) then OK (23) opened `FILE INFORMATION` for `TXT_LoremIpsum.txt` (GENERAL + TEXT: lines, words, characters, longest line) and `a4-portrait-vector-color.pdf` (GENERAL + DOCUMENT), DOWN scrolled the report, a pointer tap on INFO at (220, 675) opened it for `data.csv`, and BACK closed the panel before the viewer |
 
 ## Measured on the TV (bench binary + app timings)
 

@@ -365,7 +365,8 @@ value into a second source of truth. Volume write-ability comes from the kernel,
 | `BrowserScreen.kt` | The main screen: volume rail, grid/list, breadcrumb, details sheet, error state, status strip, key handling, navigation into all viewers |
 | `ImageViewer.kt` | Full-screen photo: 12 MB bitmap LRU, `decodeAny` routes, zoom/pan, prev/next, DETAILS panel, AVIF via `WebPhoto` |
 | `VideoPlayer.kt` | Media3 `ExoPlayer` + `PlayerView`, renderer fallback, resume position, ±10 s, INFO, codec-specific error text |
-| `TextViewer.kt` | Paged text, wraps long lines, info panel, binary refusal |
+| `TextViewer.kt` | Paged text, wraps long lines, ACTION bar (INFO/CLOSE), info panel, binary refusal |
+| `PdfViewer.kt` | Platform `PdfRenderer` pages: whole-page / fit-width, page keys, ACTION bar (INFO/CLOSE), info panel |
 | `SettingsScreen.kt` | Rows for every setting, applies immediately, cache size and clear |
 | `ActionBar.kt` | `BarItem` + `ActionBar` composable: the MENU replacement |
 | `Components.kt` | `Hairline`, `MicroLabel`, `FocusFrame`, `CapacityBar`, `VolumeRow`, `FactColumn`, `RightAligned` |
@@ -486,7 +487,9 @@ browser and in every viewer. It shows the report from `NativeBridge.mediaInfo`
 (`crates/vaultline-info` → `core/MediaInfo.kt`, which adds a "Playback on this TV"
 section from `MediaCodecList` for audio/video). The panel is full-screen, D-pad
 scrolled (↑/↓, CH+/CH-, OK/BACK/INFO closes), loads off the main thread, and is also
-what the browser's DETAILS overlay now shows.
+what the browser's DETAILS overlay now shows. Every viewer has a clickable **INFO**
+button on its on-screen action bar (pointer tap works, and MENU opens the bar);
+`TextViewer` and `PdfViewer` reach the bar by pressing DOWN on the last page.
 
 ---
 

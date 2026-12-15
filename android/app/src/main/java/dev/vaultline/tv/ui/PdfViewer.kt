@@ -12,8 +12,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
@@ -90,6 +92,9 @@ fun PdfViewer(file: FileRow, onClose: () -> Unit) {
     var area by remember { mutableStateOf(IntSize.Zero) }
     var shown by remember { mutableStateOf<Rendered?>(null) }
     var showInfo by remember { mutableStateOf(false) }
+    var barFocused by remember { mutableStateOf(false) }
+    var barIndex by remember { mutableIntStateOf(0) }
+    val barItems = listOf(BarItem("INFO"), BarItem("CLOSE"))
     val focusRequester = remember { FocusRequester() }
 
     LaunchedEffect(file.path) {
@@ -121,7 +126,13 @@ fun PdfViewer(file: FileRow, onClose: () -> Unit) {
         }
     }
     LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
-    BackHandler { if (showInfo) showInfo = false else onClose() }
+    BackHandler {
+        when {
+            showInfo -> showInfo = false
+            barFocused -> barFocused = false
+            else -> onClose()
+        }
+    }
 
     val current = doc
     LaunchedEffect(current, page, zoom, area) {
@@ -152,6 +163,13 @@ fun PdfViewer(file: FileRow, onClose: () -> Unit) {
         }
     }
 
+    fun runBarAction(i: Int) {
+        when (i) {
+            0 -> showInfo = true
+            1 -> onClose()
+        }
+    }
+
     Box(
         Modifier
             .fillMaxSize()
@@ -163,6 +181,27 @@ fun PdfViewer(file: FileRow, onClose: () -> Unit) {
                 if (isInfoEvent(event)) {
                     showInfo = true
                     return@onKeyEvent true
+                }
+                if (barFocused) {
+                    return@onKeyEvent when (event.key) {
+                        Key.DirectionLeft -> {
+                            barIndex = (barIndex - 1).coerceAtLeast(0)
+                            true
+                        }
+                        Key.DirectionRight -> {
+                            barIndex = (barIndex + 1).coerceAtMost(barItems.lastIndex)
+                            true
+                        }
+                        Key.DirectionUp -> {
+                            barFocused = false
+                            true
+                        }
+                        Key.DirectionCenter, Key.Enter -> {
+                            if (event.nativeKeyEvent.repeatCount == 0) runBarAction(barIndex)
+                            true
+                        }
+                        else -> false
+                    }
                 }
                 val bitmapHeight = shown?.takeIf { it.page == page }?.height ?: 0
                 val maxScroll = (bitmapHeight - area.height).coerceAtLeast(0)
@@ -178,6 +217,9 @@ fun PdfViewer(file: FileRow, onClose: () -> Unit) {
                     Key.DirectionDown -> {
                         if (zoom == Zoom.Width && scrollY < maxScroll) {
                             scrollY = (scrollY + SCROLL_STEP).coerceAtMost(maxScroll)
+                        } else if (page >= pageCount - 1) {
+                            barFocused = true
+                            barIndex = 0
                         } else {
                             goPage(1)
                         }
@@ -194,6 +236,11 @@ fun PdfViewer(file: FileRow, onClose: () -> Unit) {
                     Key.DirectionCenter, Key.Enter -> {
                         zoom = if (zoom == Zoom.Fit) Zoom.Width else Zoom.Fit
                         scrollY = 0
+                        true
+                    }
+                    Key.Menu -> {
+                        barFocused = true
+                        barIndex = 0
                         true
                     }
                     else -> false
@@ -239,25 +286,41 @@ fun PdfViewer(file: FileRow, onClose: () -> Unit) {
                     }
                 }
             }
-            Row(
-                Modifier.fillMaxWidth().background(Vault.Surface).padding(horizontal = 40.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(22.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            Column(
+                Modifier.fillMaxWidth().background(Vault.Surface).padding(horizontal = 40.dp, vertical = 10.dp),
             ) {
-                BasicText(
-                    file.name,
-                    Modifier.weight(1f),
-                    style = VaultType.Meta.copy(color = Vault.TextPrimary),
-                    maxLines = 1,
-                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                if (!barFocused) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(22.dp),
+                    ) {
+                        BasicText(
+                            file.name,
+                            Modifier.weight(1f),
+                            style = VaultType.Meta.copy(color = Vault.TextPrimary),
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        )
+                        MicroLabel(if (pageCount > 0) "PAGE ${page + 1} / $pageCount" else "")
+                        MicroLabel(if (zoom == Zoom.Fit) "WHOLE PAGE" else "FIT WIDTH")
+                        MicroLabel("← → PAGE")
+                        MicroLabel("OK ZOOM")
+                        if (zoom == Zoom.Width) MicroLabel("↑ ↓ SCROLL")
+                        MicroLabel("▼ ACTIONS")
+                        MicroLabel("BACK CLOSE")
+                    }
+                    Spacer(Modifier.height(6.dp))
+                }
+                ActionBar(
+                    items = barItems,
+                    index = barIndex,
+                    focused = barFocused,
+                    onTap = { tapped ->
+                        barIndex = tapped
+                        barFocused = true
+                        runBarAction(tapped)
+                    },
                 )
-                MicroLabel(if (pageCount > 0) "PAGE ${page + 1} / $pageCount" else "")
-                MicroLabel(if (zoom == Zoom.Fit) "WHOLE PAGE" else "FIT WIDTH")
-                MicroLabel("← → PAGE")
-                MicroLabel("OK ZOOM")
-                if (zoom == Zoom.Width) MicroLabel("↑ ↓ SCROLL")
-                MicroLabel("INFO DETAILS")
-                MicroLabel("BACK CLOSE")
             }
         }
         if (showInfo) {

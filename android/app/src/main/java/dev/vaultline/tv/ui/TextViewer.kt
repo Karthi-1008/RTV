@@ -68,6 +68,9 @@ fun TextViewer(file: FileRow, onClose: () -> Unit) {
     var info by remember { mutableStateOf<TextInfo?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var showInfo by remember { mutableStateOf(false) }
+    var barFocused by remember { mutableStateOf(false) }
+    var barIndex by remember { mutableIntStateOf(0) }
+    val barItems = listOf(BarItem("INFO"), BarItem("CLOSE"))
     // Table views (spreadsheets, CSV) are wider than the screen: LEFT/RIGHT pan them.
     var hOffset by remember { mutableIntStateOf(0) }
     val isTable = info?.encoding?.contains("table") == true
@@ -94,12 +97,25 @@ fun TextViewer(file: FileRow, onClose: () -> Unit) {
     }
 
     LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
-    BackHandler { if (showInfo) showInfo = false else onClose() }
+    BackHandler {
+        when {
+            showInfo -> showInfo = false
+            barFocused -> barFocused = false
+            else -> onClose()
+        }
+    }
 
     val pageCount = (((lines?.size ?: 0) + PAGE_LINES - 1) / PAGE_LINES).coerceAtLeast(1)
 
     fun move(delta: Int) {
         page = (page + delta).coerceIn(0, pageCount - 1)
+    }
+
+    fun runBarAction(i: Int) {
+        when (i) {
+            0 -> showInfo = true
+            1 -> onClose()
+        }
     }
 
     Box(
@@ -114,9 +130,35 @@ fun TextViewer(file: FileRow, onClose: () -> Unit) {
                     showInfo = true
                     return@onKeyEvent true
                 }
+                if (barFocused) {
+                    return@onKeyEvent when (event.key) {
+                        Key.DirectionLeft -> {
+                            barIndex = (barIndex - 1).coerceAtLeast(0)
+                            true
+                        }
+                        Key.DirectionRight -> {
+                            barIndex = (barIndex + 1).coerceAtMost(barItems.lastIndex)
+                            true
+                        }
+                        Key.DirectionUp -> {
+                            barFocused = false
+                            true
+                        }
+                        Key.DirectionCenter, Key.Enter -> {
+                            if (event.nativeKeyEvent.repeatCount == 0) runBarAction(barIndex)
+                            true
+                        }
+                        else -> false
+                    }
+                }
                 when (event.key) {
                     Key.DirectionDown, Key.ChannelDown -> {
-                        move(1)
+                        if (event.key == Key.DirectionDown && page >= pageCount - 1) {
+                            barFocused = true
+                            barIndex = 0
+                        } else {
+                            move(1)
+                        }
                         true
                     }
                     Key.DirectionUp, Key.ChannelUp -> {
@@ -136,7 +178,8 @@ fun TextViewer(file: FileRow, onClose: () -> Unit) {
                         false
                     }
                     Key.Menu -> {
-                        showInfo = !showInfo
+                        barFocused = true
+                        barIndex = 0
                         true
                     }
                     else -> false
@@ -189,14 +232,26 @@ fun TextViewer(file: FileRow, onClose: () -> Unit) {
                     }
                 }
             }
-            Row(
-                Modifier.fillMaxWidth().padding(vertical = 14.dp),
-                horizontalArrangement = Arrangement.spacedBy(22.dp),
-            ) {
-                MicroLabel("↑ ↓ PAGE")
-                if (isTable) MicroLabel("← → PAN")
-                MicroLabel("INFO DETAILS")
-                MicroLabel("BACK CLOSE")
+            Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+                if (!barFocused) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(22.dp)) {
+                        MicroLabel("↑ ↓ PAGE")
+                        if (isTable) MicroLabel("← → PAN")
+                        MicroLabel("▼ ACTIONS")
+                        MicroLabel("BACK CLOSE")
+                    }
+                    Spacer(Modifier.height(6.dp))
+                }
+                ActionBar(
+                    items = barItems,
+                    index = barIndex,
+                    focused = barFocused,
+                    onTap = { tapped ->
+                        barIndex = tapped
+                        barFocused = true
+                        runBarAction(tapped)
+                    },
+                )
             }
         }
         if (showInfo) {
